@@ -15,6 +15,7 @@ const {
   verifyToken,
   checkRole,
 } = require('../middlewares/authMiddleware');
+const { getIndexFacturationMensuelle, validerIndexFacturationMensuelle, initialiserIndexFacturation } = require('../controllers/facturationIndexController');
 
 /*
 =========================================================
@@ -32,6 +33,10 @@ router.get(
   ),
   getAllReleves
 );
+
+router.get('/facturation', verifyToken, checkRole('ADMINISTRATEUR', 'RESPONSABLE'), getIndexFacturationMensuelle);
+router.post('/facturation/initialiser', verifyToken, checkRole('RESPONSABLE'), initialiserIndexFacturation);
+router.post('/facturation/valider', verifyToken, checkRole('RESPONSABLE'), validerIndexFacturationMensuelle);
 
 /*
 IMPORTANT :

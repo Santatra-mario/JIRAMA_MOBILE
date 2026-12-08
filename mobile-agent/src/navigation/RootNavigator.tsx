@@ -43,6 +43,22 @@ import RelevesScreen from '../features/releves/RelevesScreen';
 
 import MissionsScreen from '../features/missions/MissionsScreen';
 
+import MesMissionsScreen from '../features/missions/MesMissionsScreen';
+
+import MesQuartiersScreen from '../features/quartiers/MesQuartiersScreen';
+
+import AbonnesQuartierScreen from '../features/quartiers/AbonnesQuartierScreen';
+
+import ControleDetailScreen, {
+  type ControleDetailMode,
+} from '../features/missions/ControleDetailScreen';
+
+import DescenteTerrainScreen from '../features/descente/DescenteTerrainScreen';
+
+import FinalisationScreen from '../features/finalisation/FinalisationScreen';
+
+import RecapTourneeScreen from '../features/tournees/RecapTourneeScreen';
+
 import MissionDetailScreen from '../features/missions/MissionDetailScreen';
 
 import AnomaliesScreen from '../features/anomalies/AnomaliesScreen';
@@ -88,6 +104,21 @@ type ScreenState =
       mission?: AgentMission | null;
       compteur?: AgentCompteur | null;
       returnPage: AgentPageKey;
+    }
+  | {
+      type: 'quartier';
+      quartier: string;
+    }
+  | {
+      type: 'controle';
+      missionId: number;
+      mode: ControleDetailMode;
+      quartier?: string;
+    }
+  | {
+      type: 'descente';
+      mission: AgentMission;
+      quartier?: string;
     };
 
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -124,6 +155,30 @@ const MENU_ITEMS: MenuItem[] = [
     key: 'missions',
     label: 'Mes contrôles',
     icon: 'clipboard-outline',
+    group: 'main',
+  },
+  {
+    key: 'mesMissions',
+    label: 'Mes missions',
+    icon: 'briefcase-outline',
+    group: 'main',
+  },
+  {
+    key: 'quartiers',
+    label: 'Mes quartiers',
+    icon: 'map-outline',
+    group: 'main',
+  },
+  {
+    key: 'finalisation',
+    label: 'Finalisation',
+    icon: 'checkmark-done-outline',
+    group: 'main',
+  },
+  {
+    key: 'recapTournee',
+    label: 'Récapitulatif tournée',
+    icon: 'stats-chart-outline',
     group: 'main',
   },
   {
@@ -186,6 +241,10 @@ const PAGE_TITLES: Record<AgentPageKey, string> = {
   abonnes: 'Abonnés',
   releves: 'Relevés',
   missions: 'Mes contrôles',
+  mesMissions: 'Mes missions',
+  quartiers: 'Mes quartiers',
+  finalisation: 'Finalisation',
+  recapTournee: 'Récapitulatif de la tournée',
   anomalies: 'Anomalies',
   notifications: 'Notifications',
   audit: 'Journal d’activité',
@@ -333,7 +392,15 @@ export default function RootNavigator() {
       ? screen.page
       : screen.type === 'mission'
         ? 'missions'
-        : screen.returnPage;
+        : screen.type === 'quartier'
+          ? 'quartiers'
+          : screen.type === 'controle'
+            ? screen.mode === 'FINALISATION'
+              ? 'finalisation'
+              : 'mesMissions'
+            : screen.type === 'descente'
+              ? 'mesMissions'
+              : screen.returnPage;
 
   // ==========================================================
   // ACTUALISATION DES NOTIFICATIONS
@@ -523,6 +590,59 @@ const safeUnreadCount =
     [isTablet],
   );
 
+  // ==========================================================
+  // NAVIGATION · JOUR 2 / JOUR 3
+  // ==========================================================
+
+  const openQuartier = useCallback(
+    (quartier: string) => {
+      setScreen({
+        type: 'quartier',
+        quartier,
+      });
+
+      if (!isTablet) {
+        setSidebarExpanded(false);
+      }
+    },
+    [isTablet],
+  );
+
+  const openControle = useCallback(
+    (
+      mission: AgentMission,
+      mode: ControleDetailMode,
+      quartier?: string,
+    ) => {
+      setScreen({
+        type: 'controle',
+        missionId: mission.id,
+        mode,
+        quartier,
+      });
+
+      if (!isTablet) {
+        setSidebarExpanded(false);
+      }
+    },
+    [isTablet],
+  );
+
+  const openDescente = useCallback(
+    (mission: AgentMission, quartier?: string) => {
+      setScreen({
+        type: 'descente',
+        mission,
+        quartier,
+      });
+
+      if (!isTablet) {
+        setSidebarExpanded(false);
+      }
+    },
+    [isTablet],
+  );
+
   const openNotificationItem = useCallback(async (item: AgentNotification) => {
     setNotificationPopupOpen(false);
 
@@ -555,6 +675,20 @@ const safeUnreadCount =
 
     if (screen.type === 'releve') {
       return 'Saisie du nouvel index observé';
+    }
+
+    if (screen.type === 'quartier') {
+      return `Quartier · ${screen.quartier}`;
+    }
+
+    if (screen.type === 'controle') {
+      return screen.mode === 'FINALISATION'
+        ? 'Vérification et finalisation du dossier'
+        : 'Contrôle de terrain du Jour 2';
+    }
+
+    if (screen.type === 'descente') {
+      return 'Descente sur terrain · Jour 2';
     }
 
     return 'Espace Agent · JIRAMA Antsirabe';
@@ -660,6 +794,79 @@ const safeUnreadCount =
 />
   );
 }
+
+    if (screen.type === 'quartier') {
+      return (
+        <AbonnesQuartierScreen
+          key={`quartier-${screen.quartier}-${refreshKey}`}
+          quartier={screen.quartier}
+          onBack={() => navigate('quartiers')}
+          onOpenControle={(mission) =>
+            openControle(mission, 'DESCENTE', screen.quartier)
+          }
+        />
+      );
+    }
+
+    if (screen.type === 'controle') {
+      return (
+        <ControleDetailScreen
+          key={`controle-${screen.missionId}-${screen.mode}-${refreshKey}`}
+          missionId={screen.missionId}
+          mode={screen.mode}
+          onBack={() => {
+            if (screen.quartier) {
+              setScreen({
+                type: 'quartier',
+                quartier: screen.quartier,
+              });
+              return;
+            }
+
+            navigate(
+              screen.mode === 'FINALISATION'
+                ? 'finalisation'
+                : 'mesMissions',
+            );
+          }}
+          onStartDescente={(mission) =>
+            openDescente(mission, screen.quartier)
+          }
+          onUpdated={() => {
+            setRefreshKey((value) => value + 1);
+            void refreshNotifications();
+          }}
+        />
+      );
+    }
+
+    if (screen.type === 'descente') {
+      return (
+        <DescenteTerrainScreen
+          key={`descente-${screen.mission.id}-${refreshKey}`}
+          mission={screen.mission}
+          onBack={() =>
+            setScreen({
+              type: 'controle',
+              missionId: screen.mission.id,
+              mode: 'DESCENTE',
+              quartier: screen.quartier,
+            })
+          }
+          onSaved={() => {
+            setRefreshKey((value) => value + 1);
+            setScreen({
+              type: 'controle',
+              missionId: screen.mission.id,
+              mode: 'DESCENTE',
+              quartier: screen.quartier,
+            });
+            void refreshNotifications();
+          }}
+        />
+      );
+    }
+
     switch (screen.page) {
       case 'dashboard':
         return (
@@ -704,6 +911,50 @@ const safeUnreadCount =
             onSelect={(mission) =>
               openMission(mission.id)
             }
+          />
+        );
+
+      case 'mesMissions':
+        return (
+          <MesMissionsScreen
+            key={`mesMissions-${refreshKey}`}
+            onOpenQuartier={openQuartier}
+            onOpenControle={(mission) =>
+              openControle(
+                mission,
+                mission.date_visite_reelle ? 'FINALISATION' : 'DESCENTE',
+              )
+            }
+            onOpenMesQuartiers={() => navigate('quartiers')}
+            onOpenFinalisation={() => navigate('finalisation')}
+            onOpenRecap={() => navigate('recapTournee')}
+            onOpenControles={() => navigate('missions')}
+          />
+        );
+
+      case 'quartiers':
+        return (
+          <MesQuartiersScreen
+            key={`quartiers-${refreshKey}`}
+            onSelectQuartier={openQuartier}
+            onOpenRecap={() => navigate('recapTournee')}
+          />
+        );
+
+      case 'finalisation':
+        return (
+          <FinalisationScreen
+            key={`finalisation-${refreshKey}`}
+            onOpenDossier={(mission) =>
+              openControle(mission, 'FINALISATION')
+            }
+          />
+        );
+
+      case 'recapTournee':
+        return (
+          <RecapTourneeScreen
+            key={`recapTournee-${refreshKey}`}
           />
         );
 
@@ -793,7 +1044,15 @@ const safeUnreadCount =
       ? 'Saisie du relevé'
       : screen.type === 'mission'
         ? 'Détail de mission'
-        : PAGE_TITLES[screen.page];
+        : screen.type === 'quartier'
+          ? screen.quartier
+          : screen.type === 'controle'
+            ? screen.mode === 'FINALISATION'
+              ? 'Finalisation du dossier'
+              : 'Contrôle du dossier'
+            : screen.type === 'descente'
+              ? 'Descente sur terrain'
+              : PAGE_TITLES[screen.page];
 
   // ==========================================================
   // INTERFACE PRINCIPALE
@@ -1174,7 +1433,7 @@ const safeUnreadCount =
 
               {!isTablet && (
                 <MobileBottomNavigation
-                  activeKey={screen.type === 'mission' ? 'missions' : screen.type === 'releve' ? 'releves' : screen.page}
+                  activeKey={activePage}
                   onNavigate={navigate}
                 />
               )}
@@ -1291,7 +1550,9 @@ function MobileBottomNavigation({
 }) {
   const tabs: Array<{ key: AgentPageKey; label: string; icon: IoniconName; activeIcon: IoniconName }> = [
     { key: 'dashboard', label: 'Accueil', icon: 'home-outline', activeIcon: 'home' },
-    { key: 'missions', label: 'Missions', icon: 'briefcase-outline', activeIcon: 'briefcase' },
+    { key: 'mesMissions', label: 'Missions', icon: 'briefcase-outline', activeIcon: 'briefcase' },
+    { key: 'quartiers', label: 'Quartiers', icon: 'map-outline', activeIcon: 'map' },
+    { key: 'finalisation', label: 'Finaliser', icon: 'checkmark-done-outline', activeIcon: 'checkmark-done' },
     { key: 'releves', label: 'Relevés', icon: 'bar-chart-outline', activeIcon: 'bar-chart' },
     { key: 'profil', label: 'Profil', icon: 'person-outline', activeIcon: 'person' },
   ];

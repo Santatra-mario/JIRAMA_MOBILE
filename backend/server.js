@@ -13,6 +13,7 @@ const pool = require('./src/config/db');
 
 const {
   programmerRappelsControles,
+  ensureMissionsFinalisationSchema,
 } = require('./src/controllers/controleController');
 
 // =========================================================
@@ -21,6 +22,7 @@ const {
 const authRoutes = require('./src/routes/authRoutes');
 const userRoutes = require('./src/routes/userRoutes');
 const abonneRoutes = require('./src/routes/abonneRoutes');
+const geoRoutes = require('./src/routes/geoRoutes');
 const compteurRoutes = require('./src/routes/compteurRoutes');
 const releveRoutes = require('./src/routes/releveRoutes');
 const dashboardRoutes = require('./src/routes/dashboardRoutes');
@@ -182,6 +184,9 @@ app.use('/api/users', userRoutes);
 // ABONNES
 app.use('/api/abonnes', abonneRoutes);
 
+// REFERENTIEL GEOGRAPHIQUE (régions, districts, communes, fokontany)
+app.use('/api', geoRoutes);
+
 // COMPTEURS
 app.use('/api/compteurs', compteurRoutes);
 
@@ -275,6 +280,10 @@ app.get('/api', (req, res) => {
       auth: '/api/auth',
       users: '/api/users',
       abonnes: '/api/abonnes',
+      regions: '/api/regions',
+      districts: '/api/districts?regionId=...',
+      communes: '/api/communes?districtId=...',
+      fokontany: '/api/fokontany?communeId=...',
       compteurs: '/api/compteurs',
       releves: '/api/releves',
       dashboard: '/api/dashboard',
@@ -386,7 +395,7 @@ app.use((err, req, res, next) => {
 // =========================================================
 // DEMARRAGE SERVEUR
 // =========================================================
-const server = app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, async () => {
   console.log('');
 
   console.log('==========================================');
@@ -422,7 +431,16 @@ const server = app.listen(PORT, HOST, () => {
   console.log('==========================================');
   console.log('');
 
-  // Programmation des rappels
+  // Schéma du Jour 3 (colonne date_finalisation_reelle) puis rappels
+  try {
+    await ensureMissionsFinalisationSchema();
+  } catch (error) {
+    console.error(
+      'Colonne date_finalisation_reelle indisponible :',
+      `${error.message || error}${error.code ? ` (${error.code})` : ''}`
+    );
+  }
+
   try {
     programmerRappelsControles();
   } catch (error) {

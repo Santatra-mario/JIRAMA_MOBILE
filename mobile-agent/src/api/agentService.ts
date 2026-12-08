@@ -1,378 +1,79 @@
-
 import { apiRequest } from './apiClient';
-
 import type {
-  AgentMission,
-  AgentReleve,
+  AgentAbonne,
+  AgentAnomalie,
   AgentCompteur,
+  AgentDashboardData,
+  AgentMission,
+  AgentNotification,
+  AgentPasswordPayload,
+  AgentProfilePayload,
+  AgentReleve,
+  AgentSettingsPayload,
+  AgentSettingsResponse,
 } from '../types/agent';
 
-/* =========================================================
-   TYPES API
-========================================================= */
+export type {
+  AgentAbonne,
+  AgentAnomalie,
+  AgentCompteur,
+  AgentDashboardData,
+  AgentNotification,
+} from '../types/agent';
 
-type ApiRecord = Record<string, unknown>;
+type ListResponse<T> = { status: string; data?: T[]; total?: number };
+type ItemResponse<T> = { status: string; data?: T; message?: string };
 
-export type AgentNotification = {
-  id: number | string;
-  statut?: string;
-  type?: string;
-  sujet?: string;
-  message?: string;
-  created_at?: string;
-  date_envoi?: string | null;
-  mission_id?: number | string | null;
-  numero_compteur?: string | number | null;
-  numero_abonne?: string | number | null;
-  type_anomalie?: string | null;
-  niveau?: string | null;
-  [key: string]: any;
+type NotificationListResponse = {
+  status: string;
+  data?: AgentNotification[];
+  unreadCount?: number;
+  total?: number;
 };
 
 export type AgentNotificationSnapshot = {
   items: AgentNotification[];
   unreadCount: number;
-  total: number;
-  [key: string]: unknown;
 };
 
-/* =========================================================
-   OUTILS DE VALIDATION ET NORMALISATION
-========================================================= */
-
-/**
- * Vérifie si une valeur est un objet exploitable.
- */
-function isRecord(value: unknown): value is ApiRecord {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value)
-  );
-}
-
-/**
- * Vérifie et convertit un identifiant.
- */
-function requireId(
-  id: number | string,
-  label: string
-): number {
-  const value = Number(id);
-
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`${label} invalide.`);
-  }
-
-  return value;
-}
-
-/**
- * Clés utilisées pour retrouver les tableaux
- * dans les différentes réponses possibles du backend.
- */
-const LIST_KEYS = [
-  'data',
-  'items',
-  'rows',
-  'results',
-  'records',
-  'list',
-  'missions',
-  'compteurs',
-  'releves',
-  'notifications',
-  'anomalies',
-] as const;
-
-/**
- * Recherche un tableau dans une réponse API.
- *
- * Formats acceptés :
- * - [...]
- * - { data: [...] }
- * - { items: [...] }
- * - { rows: [...] }
- * - { results: [...] }
- * - { compteurs: [...] }
- * - { releves: [...] }
- * - { data: { items: [...] } }
- * - { data: { data: [...] } }
- *
- * La fonction distingue un tableau vide d'une réponse
- * qui ne contient aucun tableau.
- */
-function findList<T>(
-  response: unknown,
-  depth = 0
-): T[] | undefined {
-  if (Array.isArray(response)) {
-    return response as T[];
-  }
-
-  if (!isRecord(response) || depth > 5) {
-    return undefined;
-  }
-
-  for (const key of LIST_KEYS) {
-    if (!(key in response)) {
-      continue;
-    }
-
-    const candidate = response[key];
-
-    if (Array.isArray(candidate)) {
-      return candidate as T[];
-    }
-
-    if (isRecord(candidate)) {
-      const nested = findList<T>(candidate, depth + 1);
-
-      if (nested !== undefined) {
-        return nested;
-      }
-    }
-  }
-
-  return undefined;
-}
-
-/**
- * Normalise une réponse API en tableau.
- * Renvoie toujours un tableau, même si le backend
- * retourne une réponse vide ou inattendue.
- */
-function extractList<T>(response: unknown): T[] {
-  return findList<T>(response) ?? [];
-}
-
-/**
- * Recherche une valeur numérique dans la réponse API.
- * Les métadonnées peuvent être directement à la racine
- * ou dans un objet data, meta ou pagination.
- */
-function findNumber(
-  response: unknown,
-  field: string,
-  depth = 0
-): number | undefined {
-  if (!isRecord(response) || depth > 4) {
-    return undefined;
-  }
-
-  const value = response[field];
-
-  if (value !== undefined && value !== null && value !== '') {
-    const number = Number(value);
-
-    if (Number.isFinite(number)) {
-      return number;
-    }
-  }
-
-  const nestedKeys = [
-    'data',
-    'meta',
-    'pagination',
-    'result',
-  ];
-
-  for (const key of nestedKeys) {
-    const nested = response[key];
-
-    if (isRecord(nested)) {
-      const found = findNumber(nested, field, depth + 1);
-
-      if (found !== undefined) {
-        return found;
-      }
-    }
-  }
-
-  return undefined;
-}
-
-/**
- * Vérifie si une notification est non lue.
- */
-function isNotificationUnread(
-  notification: AgentNotification
-): boolean {
-  return (
-    String(notification?.statut || '').toUpperCase() ===
-    'EN_ATTENTE'
-  );
-}
-
-/* =========================================================
-   MISSIONS AGENT
-========================================================= */
-
-/**
- * Récupérer toutes les missions de l'agent.
- */
 export async function fetchAgentMissions(): Promise<AgentMission[]> {
-  const response = await apiRequest<unknown>(
-    '/agent/missions'
-  );
-
-  return extractList<AgentMission>(response);
+  const response = await apiRequest<ListResponse<AgentMission>>('/agent/missions');
+  return Array.isArray(response.data) ? response.data : [];
 }
 
-/**
- * Récupérer les détails d'une mission.
- */
-export async function fetchAgentMission(
-  id: number
-): Promise<AgentMission> {
-  const missionId = requireId(
-    id,
-    'Identifiant de mission'
-  );
-
-  const response = await apiRequest<unknown>(
-    `/agent/missions/${missionId}`
-  );
-
-  if (isRecord(response)) {
-    const data = response.data;
-    const mission = response.mission;
-    const item = response.item;
-
-    const candidates = [
-      isRecord(data) ? data.mission : undefined,
-      isRecord(data) ? data.data : undefined,
-      data,
-      mission,
-      item,
-      response,
-    ];
-
-    for (const candidate of candidates) {
-      if (isRecord(candidate)) {
-        return candidate as unknown as AgentMission;
-      }
-    }
-
-    if (typeof response.message === 'string') {
-      throw new Error(response.message);
-    }
-  }
-
-  throw new Error('Détail de mission indisponible.');
+export async function fetchAgentMission(id: number): Promise<AgentMission> {
+  const response = await apiRequest<ItemResponse<AgentMission>>(`/agent/missions/${id}`);
+  if (!response.data) throw new Error(response.message || 'Détail de mission indisponible.');
+  return response.data;
 }
 
-/**
- * Démarrer une mission.
- */
-export async function startAgentMission(
-  id: number
-): Promise<void> {
-  const missionId = requireId(
-    id,
-    'Identifiant de mission'
-  );
-
-  await apiRequest(
-    `/agent/missions/${missionId}/statut`,
-    {
-      method: 'PATCH',
-      body: {
-        statut: 'EN_COURS',
-      },
-    }
-  );
-}
-
-/**
- * Signaler une visite infructueuse.
- */
-export async function reportUnsuccessfulVisit(
-  id: number,
-  resultatVisite: string,
-  motif: string
-): Promise<void> {
-  const missionId = requireId(
-    id,
-    'Identifiant de mission'
-  );
-
-  await apiRequest(
-    `/agent/missions/${missionId}/statut`,
-    {
-      method: 'PATCH',
-      body: {
-        statut: 'A_REPROGRAMMER',
-        motif,
-        resultat_visite: resultatVisite,
-        date_visite_reelle: localDateString(),
-      },
-    }
-  );
-}
-
-/* =========================================================
-   TABLEAU DE BORD AGENT
-========================================================= */
-
-/**
- * Récupérer les statistiques du tableau de bord.
- *
- * La structure est conservée pour ne pas modifier
- * les écrans qui utilisent directement ces données.
- */
-export async function fetchAgentDashboard(): Promise<any> {
-  return apiRequest<any>('/agent/dashboard');
-}
-
-/* =========================================================
-   ABONNÉS
-========================================================= */
-
-/**
- * Récupérer les abonnés accessibles à l'agent.
- */
-export async function fetchAgentAbonnes(): Promise<any> {
-  return apiRequest<any>('/agent/abonnes');
-}
-
-/* =========================================================
-   COMPTEURS
-========================================================= */
-
-/**
- * Récupérer les compteurs de l'agent.
- *
- * IMPORTANT :
- * Cette fonction renvoie toujours un tableau.
- */
-export async function fetchAgentCompteurs(): Promise<AgentCompteur[]> {
-  const response = await apiRequest<unknown>(
-    '/agent/compteurs'
-  );
-
-  return extractList<AgentCompteur>(response);
-}
-
-/**
- * Créer un compteur.
- */
-export async function createAgentCompteur(
-  payload: Record<string, any>
-): Promise<any> {
-  return apiRequest<any>('/compteurs', {
-    method: 'POST',
-    body: payload,
+export async function startAgentMission(id: number): Promise<void> {
+  await apiRequest(`/agent/missions/${id}/statut`, {
+    method: 'PATCH',
+    body: { statut: 'EN_COURS' },
   });
 }
 
-/* =========================================================
-   RELEVÉS
-========================================================= */
+export async function finaliserAgentMission(id: number): Promise<void> {
+  await apiRequest(`/agent/missions/${id}/finaliser`, { method: 'PATCH' });
+}
 
-/**
- * Créer un relevé d'index.
- */
+export async function reportUnsuccessfulVisit(
+  id: number,
+  resultatVisite: string,
+  motif: string,
+): Promise<void> {
+  await apiRequest(`/agent/missions/${id}/statut`, {
+    method: 'PATCH',
+    body: {
+      statut: 'A_REPROGRAMMER',
+      motif,
+      resultat_visite: resultatVisite,
+      date_visite_reelle: localDateString(),
+    },
+  });
+}
+
 export async function createAgentReleve(payload: {
   mission_id: number;
   compteur_id: number;
@@ -380,295 +81,138 @@ export async function createAgentReleve(payload: {
   date_visite_reelle: string;
   observation?: string | null;
 }): Promise<any> {
-  return apiRequest<any>('/agent/releves', {
+  return apiRequest('/agent/releves', { method: 'POST', body: payload });
+}
+
+export async function fetchAgentReleves(): Promise<AgentReleve[]> {
+  const response = await apiRequest<ListResponse<AgentReleve>>('/agent/releves');
+  return Array.isArray(response.data) ? response.data : [];
+}
+
+export async function updateAgentReleve(
+  id: number,
+  payload: {
+    date_releve: string;
+    date_ancien_releve?: string;
+    nouvel_index: number;
+    observation?: string | null;
+  },
+): Promise<ItemResponse<AgentReleve>> {
+  return apiRequest<ItemResponse<AgentReleve>>(`/agent/releves/${id}`, {
+    method: 'PUT',
+    body: payload,
+  });
+}
+
+export async function fetchAgentAnomalies(): Promise<AgentAnomalie[]> {
+  const response = await apiRequest<ListResponse<AgentAnomalie>>('/agent/anomalies');
+  return Array.isArray(response.data) ? response.data : [];
+}
+
+export async function fetchAgentDashboard(): Promise<AgentDashboardData> {
+  return apiRequest<AgentDashboardData>('/agent/dashboard');
+}
+
+export async function fetchAgentCompteurs(): Promise<ListResponse<AgentCompteur>> {
+  return apiRequest<ListResponse<AgentCompteur>>('/agent/compteurs');
+}
+
+export async function fetchAgentAbonnes(): Promise<ListResponse<AgentAbonne>> {
+  return apiRequest<ListResponse<AgentAbonne>>('/agent/abonnes');
+}
+
+export async function createAgentCompteur(payload: {
+  numero_compteur: string;
+  type: 'EAU' | 'ELECTRICITE';
+  date_installation?: string | null;
+  statut?: string;
+  abonne_id: number;
+}): Promise<ItemResponse<AgentCompteur>> {
+  return apiRequest<ItemResponse<AgentCompteur>>('/compteurs', {
     method: 'POST',
     body: payload,
   });
 }
 
-/**
- * Modifier un relevé.
- */
-export async function updateAgentReleve(
-  id: number | string,
-  payload: Record<string, any>
-): Promise<any> {
-  const releveId = requireId(
-    id,
-    'Identifiant de relevé'
-  );
-
-  return apiRequest<any>(
-    `/agent/releves/${releveId}`,
-    {
-      method: 'PUT',
-      body: payload,
-    }
-  );
+export async function fetchAgentNotifications(): Promise<NotificationListResponse> {
+  return apiRequest<NotificationListResponse>('/agent/notifications');
 }
 
 /**
- * Récupérer les relevés.
- *
- * Cette fonction renvoie toujours AgentReleve[].
+ * Charge en une seule requête les notifications et le compteur de non-lues
+ * utilisés par la cloche et l'aperçu du tableau de bord.
  */
-export async function fetchAgentReleves(): Promise<AgentReleve[]> {
-  const response = await apiRequest<unknown>(
-    '/agent/releves'
-  );
-
-  return extractList<AgentReleve>(response);
-}
-
-/* =========================================================
-   ANOMALIES
-========================================================= */
-
-/**
- * Récupérer les anomalies de l'agent.
- *
- * La réponse brute est conservée pour respecter
- * les écrans qui utilisent sa structure actuelle.
- */
-export async function fetchAgentAnomalies(): Promise<any> {
-  return apiRequest<any>('/agent/anomalies');
-}
-
-/* =========================================================
-   NOTIFICATIONS AGENT
-========================================================= */
-
-/**
- * Récupérer et normaliser les notifications.
- *
- * La fonction renvoie toujours :
- * {
- *   items: [],
- *   unreadCount: 0,
- *   total: 0
- * }
- *
- * Elle accepte les différentes structures de réponse
- * que le backend peut retourner.
- */
-export async function fetchAgentNotifications(): Promise<AgentNotificationSnapshot> {
-  const response = await apiRequest<unknown>(
-    '/agent/notifications'
-  );
-
-  const items = extractList<AgentNotification>(response);
-
-  const calculatedUnread = items.filter(
-    isNotificationUnread
-  ).length;
-
-  const serverUnread = findNumber(
-    response,
-    'unreadCount'
-  );
-
-  const serverTotal = findNumber(
-    response,
-    'total'
-  );
-
-  const metadata = isRecord(response)
-    ? response
-    : {};
+export async function fetchAgentNotificationSnapshot(): Promise<AgentNotificationSnapshot> {
+  const response = await fetchAgentNotifications();
+  const items = Array.isArray(response.data) ? response.data : [];
+  const unreadCount = Number(response.unreadCount);
 
   return {
-    ...metadata,
-
     items,
-
-    unreadCount:
-      serverUnread !== undefined
-        ? serverUnread
-        : calculatedUnread,
-
-    total:
-      serverTotal !== undefined
-        ? serverTotal
-        : items.length,
+    unreadCount: Number.isFinite(unreadCount)
+      ? unreadCount
+      : items.filter((item) => String(item.statut || '').toUpperCase() === 'EN_ATTENTE').length,
   };
 }
 
-/**
- * Version détaillée du snapshot des notifications.
- *
- * Conservée pour les écrans qui utilisent cette fonction.
- */
-export async function fetchAgentNotificationSnapshot(): Promise<AgentNotificationSnapshot> {
-  return fetchAgentNotifications();
+export async function markAgentNotificationAsRead(id: number | string): Promise<void> {
+  await apiRequest(`/agent/notifications/${id}/lue`, { method: 'PATCH' });
 }
 
-/**
- * Marquer une notification comme lue.
- */
-export async function markAgentNotificationAsRead(
-  id: number | string
-): Promise<any> {
-  const notificationId = requireId(
-    id,
-    'Identifiant de notification'
-  );
-
-  return apiRequest<any>(
-    `/agent/notifications/${notificationId}/lue`,
-    {
-      method: 'PATCH',
-    }
-  );
+export async function markAllAgentNotificationsAsRead(): Promise<void> {
+  await apiRequest('/agent/notifications/lire-tout', { method: 'PATCH' });
 }
 
-/**
- * Marquer toutes les notifications comme lues.
- */
-export async function markAllAgentNotificationsAsRead(): Promise<any> {
-  return apiRequest<any>(
-    '/agent/notifications/lire-tout',
-    {
-      method: 'PATCH',
-    }
-  );
+export async function archiveAgentNotification(id: number | string): Promise<void> {
+  await apiRequest(`/notifications/${id}/archiver`, { method: 'PATCH' });
 }
 
-/**
- * Archiver une notification.
- */
-export async function archiveAgentNotification(
-  id: number | string
-): Promise<any> {
-  const notificationId = requireId(
-    id,
-    'Identifiant de notification'
-  );
-
-  return apiRequest<any>(
-    `/notifications/${notificationId}/archiver`,
-    {
-      method: 'PATCH',
-    }
-  );
+export async function deleteAgentNotification(id: number | string): Promise<void> {
+  await apiRequest(`/notifications/${id}`, { method: 'DELETE' });
 }
 
-/**
- * Supprimer une notification.
- */
-export async function deleteAgentNotification(
-  id: number | string
-): Promise<any> {
-  const notificationId = requireId(
-    id,
-    'Identifiant de notification'
-  );
-
-  return apiRequest<any>(
-    `/notifications/${notificationId}`,
-    {
-      method: 'DELETE',
-    }
-  );
+export async function fetchAgentArchivedNotifications(): Promise<NotificationListResponse> {
+  return apiRequest<NotificationListResponse>('/notifications?vue=archivees');
 }
 
-/**
- * Récupérer les notifications archivées.
- */
-export async function fetchAgentArchivedNotifications(): Promise<any> {
-  return apiRequest<any>(
-    '/notifications?vue=archivees'
-  );
+export async function fetchAgentAuditLogs(): Promise<{ status: string; logs?: unknown[] }> {
+  return apiRequest<{ status: string; logs?: unknown[] }>('/settings/audit');
 }
 
-/* =========================================================
-   PARAMÈTRES ET PROFIL AGENT
-========================================================= */
-
-/**
- * Récupérer les paramètres de l'agent.
- */
-export async function fetchAgentSettings(): Promise<any> {
-  return apiRequest<any>('/settings');
+export async function fetchAgentSettings(): Promise<AgentSettingsResponse> {
+  return apiRequest<AgentSettingsResponse>('/settings');
 }
 
-/**
- * Enregistrer les préférences de l'agent.
- */
-export async function saveAgentPreferences(
-  preferences: Record<string, any>
-): Promise<any> {
-  return apiRequest<any>(
-    '/settings/preferences',
-    {
-      method: 'PATCH',
-      body: preferences,
-    }
-  );
-}
-
-/**
- * Modifier le profil de l'agent.
- */
 export async function saveAgentProfile(
-  profile: Record<string, any>
-): Promise<any> {
-  return apiRequest<any>(
-    '/settings/profile',
-    {
-      method: 'PATCH',
-      body: profile,
-    }
-  );
+  payload: AgentProfilePayload,
+): Promise<AgentSettingsResponse> {
+  return apiRequest<AgentSettingsResponse>('/settings/profile', {
+    method: 'PATCH',
+    body: payload,
+  });
 }
 
-/**
- * Changer le mot de passe de l'agent.
- */
-export async function changeAgentPassword(payload: {
-  currentPassword: string;
-  newPassword: string;
-  confirmPassword: string;
-}): Promise<any> {
-  return apiRequest<any>(
-    '/settings/password',
-    {
-      method: 'PATCH',
-      body: payload,
-    }
-  );
+export async function saveAgentPreferences(
+  payload: AgentSettingsPayload,
+): Promise<AgentSettingsResponse> {
+  return apiRequest<AgentSettingsResponse>('/settings/preferences', {
+    method: 'PATCH',
+    body: payload,
+  });
 }
 
-/* =========================================================
-   JOURNAL D'ACTIVITÉ PERSONNEL
-========================================================= */
-
-/**
- * Récupérer le journal d'activité personnel.
- */
-export async function fetchAgentAuditLogs(): Promise<any> {
-  return apiRequest<any>('/settings/audit');
+export async function changeAgentPassword(
+  payload: AgentPasswordPayload,
+): Promise<AgentSettingsResponse> {
+  return apiRequest<AgentSettingsResponse>('/settings/password', {
+    method: 'PATCH',
+    body: payload,
+  });
 }
 
-/* =========================================================
-   DATE LOCALE
-========================================================= */
-
-/**
- * Retourne une date au format YYYY-MM-DD
- * selon la date locale de l'appareil.
- */
-export function localDateString(
-  date: Date = new Date()
-): string {
+export function localDateString(date = new Date()): string {
   const year = date.getFullYear();
-
-  const month = String(
-    date.getMonth() + 1
-  ).padStart(2, '0');
-
-  const day = String(
-    date.getDate()
-  ).padStart(2, '0');
-
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }

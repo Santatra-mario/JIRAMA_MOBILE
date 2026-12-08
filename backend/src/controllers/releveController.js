@@ -1,10 +1,9 @@
 const pool = require('../config/db');
+const { adresseAbonneSql } = require('../utils/adresseAbonneSql');
 const { logAudit } = require('../utils/auditLogger');
 const { synchronizeAnomalies } = require('./anomalieController');
-const { notifierMissionAssignee } = require('./controleController');
-const { notifierMissionRealisee } = require('../services/missionNotificationService');
+const { estJourTerrain: estJourTerrainOuvrable } = require('../utils/calendrierControle');
 const { synchroniserNotificationSuiviReleve } = require('../services/consommationNotificationService');
-const { estJourTerrain: estJourTerrainOuvrable, construireCycles, trouverCyclePourDate } = require('../utils/calendrierControle');
 
 const FUSEAU_JIRAMA = (() => {
   try {
@@ -151,75 +150,15 @@ function formatDateFrancaiseLongue(value) {
   return `${String(day).padStart(2, '0')} ${MOIS_FRANCAIS[month - 1]} ${year}`;
 }
 
+function estDateMissionTerrain(dateValue, debutValue, finValue) {
+  return estJourTerrainOuvrable(dateValue, debutValue, finValue);
+}
+
 function ajouterJoursCalendaires(value, nombre) {
   const date = new Date(`${formatDateOnly(value)}T00:00:00Z`);
   if (Number.isNaN(date.getTime())) return null;
   date.setUTCDate(date.getUTCDate() + nombre);
   return date.toISOString().slice(0, 10);
-}
-
-function estDateMissionTerrain(dateValue, debutValue, finValue) {
-  return estJourTerrainOuvrable(dateValue, debutValue, finValue);
-}
-
-async function creerMissionPeriodiqueSuivante(client, mission) {
-  if (!mission?.suivi_periodique || !mission.responsable_id || !mission.campagne_id) return null;
-  const dateDebutCampagne = formatDateOnly(mission.date_debut);
-  const dateFinCampagne = formatDateOnly(mission.date_fin);
-  const cycleActuel = trouverCyclePourDate(mission.date_prevue, dateDebutCampagne, dateFinCampagne);
-  if (!cycleActuel || ![2, 3].includes(cycleActuel.jour)) return { created: false, outsideCampaign: true };
-  const prochainCycle = construireCycles(dateDebutCampagne, dateFinCampagne)
-    .find((cycle) => cycle.preparation > cycleActuel.finalisation);
-  const datePrevue = prochainCycle ? prochainCycle.descente : null;
-  if (!datePrevue) return { created: false, outsideCampaign: true };
-  if (
-    !isValidDateString(dateDebutCampagne) ||
-    !isValidDateString(dateFinCampagne) ||
-    datePrevue > dateFinCampagne ||
-    !estJourTerrainOuvrable(datePrevue, dateDebutCampagne, dateFinCampagne)
-  ) return { created: false, outsideCampaign: true };
-
-  await client.query('SELECT id FROM compteurs WHERE id = $1 FOR UPDATE', [mission.compteur_id]);
-  const childExists = await client.query(
-    `SELECT id FROM missions_controle
-     WHERE mission_parent_id = $1 OR (compteur_id = $2 AND date_prevue = $3 AND statut <> 'ANNULEE')
-     LIMIT 1 FOR UPDATE`,
-    [mission.id, mission.compteur_id, datePrevue]
-  );
-  if (childExists.rowCount) return { created: false, existing: true };
-
-  const agentResult = await client.query(
-    `SELECT id, email FROM users
-     WHERE id = $1 AND UPPER(TRIM(role)) = 'AGENT' AND LOWER(TRIM(statut)) = 'actif'`,
-    [mission.agent_id]
-  );
-  if (!agentResult.rowCount) return { created: false, agentUnavailable: true };
-
-  const campaignResult = await client.query(
-    `SELECT id, statut FROM campagnes_controle WHERE id = $1 FOR UPDATE`,
-    [mission.campagne_id]
-  );
-  const campagne = campaignResult.rows[0];
-  if (!campagne || campagne.statut !== 'PUBLIEE') return null;
-
-  const created = await client.query(
-    `INSERT INTO missions_controle
-       (campagne_id, abonne_id, compteur_id, agent_id, date_prevue, date_limite,
-        statut, nouvelle_visite, suivi_periodique, mission_parent_id, created_by, updated_by)
-     VALUES ($1, $2, $3, $4, $5, $6, 'PLANIFIEE', true, true, $7, $8, $8)
-     RETURNING id`,
-    [mission.campagne_id, mission.abonne_id, mission.compteur_id, mission.agent_id,
-      datePrevue, prochainCycle.finalisation, mission.id, mission.responsable_id]
-  );
-  const missionSuivanteId = created.rows[0]?.id;
-  if (missionSuivanteId) {
-    await notifierMissionAssignee(
-      client,
-      missionSuivanteId,
-      `mission:v2:${missionSuivanteId}:periodique:${mission.id}:${mission.agent_id}`
-    );
-  }
-  return { created: true, missionId: missionSuivanteId, published: true };
 }
 
 /**
@@ -277,7 +216,7 @@ const releveSelect = `
     a.numero_abonne,
     a.nom AS abonne_nom,
     a.prenom AS abonne_prenom,
-    a.adresse AS abonne_adresse,
+    ${adresseAbonneSql('a')} AS abonne_adresse,
 
     r.date_releve,
     r.type_releve,
@@ -643,25 +582,6 @@ async function createReleve(
           });
         }
         date_releve = dateMission;
-        const cycleMission = trouverCyclePourDate(dateMission, missionControle.date_debut, missionControle.date_fin);
-        if (!cycleMission || ![2, 3].includes(cycleMission.jour) || dateVisiteReelle !== dateMission) {
-          await client.query('ROLLBACK');
-          return res.status(400).json({
-            status: 'error',
-            message: 'La date de visite réelle doit correspondre à la journée terrain prévue de la mission. Une synchronisation différée conserve la date réelle de la visite, pas la date du téléphone au moment de la synchronisation.',
-          });
-        }
-        /* Pour les nouvelles missions Jour 2, une saisie différée hors connexion
-           reste synchronisable jusqu'au Jour 3, mais aucun relevé daté du Jour 3
-           ne peut être présenté comme une visite physique du Jour 2. */
-        const aujourdhui = dateDuJourJirama();
-        if (cycleMission.jour === 2 && aujourdhui !== dateMission && aujourdhui !== cycleMission.finalisation) {
-          await client.query('ROLLBACK');
-          return res.status(409).json({
-            status: 'error',
-            message: `La saisie terrain est prévue le ${dateMission}. Une synchronisation différée est acceptée jusqu'au Jour 3 (${cycleMission.finalisation}). Au-delà, demandez au Responsable de reprogrammer la mission.`,
-          });
-        }
       } else {
         date_releve = dateDuJourJirama();
       }
@@ -1132,29 +1052,17 @@ async function createReleve(
       );
 
     if (missionControle) {
-      const cycleMission = trouverCyclePourDate(missionControle.date_prevue, missionControle.date_debut, missionControle.date_fin);
-      const workflowJour2 = cycleMission?.jour === 2;
-      const missionUpdate = await client.query(
+      await client.query(
         `UPDATE missions_controle
-         SET releve_id = $1, statut = $5::varchar,
+         SET releve_id = $1, statut = 'EN_COURS',
              resultat_visite = 'RELEVE_ENREGISTRE',
              date_visite_reelle = $4::date,
              updated_by = $2, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $3
-         RETURNING date_visite_reelle::text AS date_visite_reelle`,
-        [insertResult.rows[0].id, req.user.id, missionId, dateVisiteReelle, workflowJour2 ? 'A_CONTROLER' : 'TERMINEE']
+         WHERE id = $3`,
+        [insertResult.rows[0].id, req.user.id, missionId, dateVisiteReelle]
       );
-      if (!workflowJour2) {
-        /* Compatibilité des missions historiques déjà planifiées au Jour 3 :
-           elles conservent l'ancien comportement de clôture après relevé. */
-        await notifierMissionRealisee(client, missionId, { releveId: insertResult.rows[0].id });
-        await creerMissionPeriodiqueSuivante(client, {
-          ...missionControle,
-          date_visite_reelle: missionUpdate.rows[0]?.date_visite_reelle || dateDuJourJirama(),
-        });
-      }
-      /* Pour les nouvelles missions Jour 2, le relevé réel est conservé dans
-         PostgreSQL, mais la mission reste A_CONTROLER jusqu'au contrôle du Jour 3. */
+      /* Le relevé confirme la descente du Jour 2. La mission reste EN_COURS
+         jusqu'à la confirmation de finalisation du Jour 3 par l'Agent. */
     }
 
     await client.query(

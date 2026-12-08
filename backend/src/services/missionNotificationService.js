@@ -2,14 +2,13 @@
 
 /* =========================================================
    NOTIFICATIONS OPÉRATIONNELLES DES MISSIONS DE CONTRÔLE
-   Cycle : Jour 1 préparation Web ; Jour 2 descente ; Jour 3 finalisation.
    ---------------------------------------------------------
    Ce service décrit ce que l'Agent a réellement fait pendant
    le cycle de contrôle :
      - contrôle réalisé et relevé transmis (périodique ou
        premier relevé initial) ;
      - intervention non réalisée avec motif ;
-     - mission non réalisée après son échéance de traitement ;
+     - mission non réalisée à la date prévue (Jour 2/Jour 3) ;
      - intervention démarrée mais résultat non transmis.
    Il ne remplace pas les notifications métier de
    consommation (classification, historique insuffisant,
@@ -58,7 +57,7 @@ function ajouterJours(value, nombre) {
   return date.toISOString().slice(0, 10);
 }
 
-/* 1 = préparation Web, 2 = descente terrain, 3 = contrôle/finalisation. */
+/* 1 = préparation, 2 = descente terrain, 3 = finalisation des mêmes dossiers. */
 function jourDuCycle(dateValue, debutValue, finValue) {
   return jourDuCycleCalendrier(dateValue, debutValue, finValue);
 }
@@ -142,6 +141,7 @@ async function chargerMission(db, missionId) {
        mc.date_prevue::text AS date_prevue,
        mc.date_limite::text AS date_limite,
        mc.date_visite_reelle::text AS date_visite_reelle,
+       mc.date_finalisation_reelle::text AS date_finalisation_reelle,
        mc.statut, mc.resultat_visite, mc.motif_reprogrammation,
        mc.observations, mc.releve_id, mc.updated_at, mc.created_at,
        cc.mois::text AS campagne_mois,
@@ -152,7 +152,7 @@ async function chargerMission(db, missionId) {
        a.quartier, a.commune, a.adresse, a.statut AS statut_abonne,
        c.id AS compteur_id, c.numero_compteur, c.type AS type_compteur,
        agent.id AS agent_id, agent.nom AS agent_nom, agent.prenom AS agent_prenom,
-       agent.identifiant AS agent_identifiant,
+       agent.identifiant AS agent_identifiant, agent.email AS agent_email,
        responsable.email AS responsable_email,
        responsable.nom AS responsable_nom, responsable.prenom AS responsable_prenom,
        r.id AS releve_id_effectif,
@@ -318,7 +318,7 @@ function enteteMission(ctx, mission, options = {}) {
         ? `, du ${dateFr(mission.campagne_debut)} au ${dateFr(mission.campagne_fin)}`
         : ''} (statut ${mission.campagne_statut || 'non renseigné'}).`,
     ctx.debutCycle
-      ? `Cycle de trois jours : préparation Web le ${dateFr(ctx.debutCycle)}, descente terrain le ${dateFr(ctx.jour2)}, contrôle et finalisation le ${dateFr(ctx.jour3)}.`
+      ? `Cycle de trois jours : préparation le ${dateFr(ctx.debutCycle)}, descente terrain le ${dateFr(ctx.jour2)}, puis contrôle et finalisation des mêmes dossiers le ${dateFr(ctx.jour3)}.`
       : '',
     `Journée concernée : ${libelleJour(ctx.jour)}.`,
     `Abonné : ${ctx.abonne}, référence ${ctx.reference}, quartier ${ctx.quartier}${mission.commune ? ` (${mission.commune})` : ''}.`,
@@ -339,19 +339,19 @@ async function notifierMissionRealisee(db, missionId, options = {}) {
 
   const ctx = contexteMission(mission);
   const initial = String(mission.type_releve || '').trim().toUpperCase() === 'INITIAL';
-  const retard = ecartJours(mission.date_prevue, mission.date_visite_reelle || mission.date_releve);
+  const dateFinalisation = mission.date_finalisation_reelle || mission.updated_at || new Date();
+  const retardVisite = ecartJours(mission.date_prevue, mission.date_visite_reelle || mission.date_releve);
   const sujet = `Contrôle finalisé — Jour 3 — ${ctx.quartier} — ${ctx.compteur}`;
-
   const lignes = [
-    initial
-      ? `Premier relevé initial enregistré : l’Agent ${ctx.agent}${ctx.identifiantAgent ? ` (${ctx.identifiantAgent})` : ''} a effectué le contrôle du compteur ${ctx.compteur} (${ctx.service}) de l’abonné ${ctx.abonne}, référence ${ctx.reference}, dans le quartier ${ctx.quartier}.`
-      : `L’Agent ${ctx.agent}${ctx.identifiantAgent ? ` (${ctx.identifiantAgent})` : ''} a effectué le contrôle du compteur ${ctx.compteur} (${ctx.service}) de l’abonné ${ctx.abonne}, référence ${ctx.reference}, dans le quartier ${ctx.quartier}.`,
-    enteteMission(ctx, mission),
-    retard > 0
-      ? `Statut de la visite : réalisée en retard de ${retard} jour${retard > 1 ? 's' : ''} par rapport à la date prévue.`
-      : retard < 0
-        ? `Statut de la visite : réalisée ${-retard} jour${retard < -1 ? 's' : ''} avant la date prévue.`
-        : 'Statut de la visite : réalisée à la date prévue.',
+    `L’Agent ${ctx.agent}${ctx.identifiantAgent ? ` (${ctx.identifiantAgent})` : ''} a confirmé la finalisation du dossier de contrôle de l’abonné ${ctx.abonne}, référence ${ctx.reference}, dans le quartier ${ctx.quartier}.`,
+    `Compteur : ${ctx.compteur}, service ${ctx.service}.`,
+    `Descente du Jour 2 prévue le ${dateFr(mission.date_prevue)}${mission.date_visite_reelle ? ` et réalisée le ${dateFr(mission.date_visite_reelle)}` : ''}.`,
+    `Finalisation du Jour 3 : ${dateFr(dateFinalisation)}.`,
+    retardVisite > 0
+      ? `La visite du Jour 2 a été réalisée avec ${retardVisite} jour${retardVisite > 1 ? 's' : ''} de retard.`
+      : retardVisite < 0
+        ? `La visite du Jour 2 a été réalisée ${-retardVisite} jour${retardVisite < -1 ? 's' : ''} avant la date prévue.`
+        : 'La visite du Jour 2 a été réalisée à la date prévue.',
     initial
       ? `Index initial réellement constaté : ${valeurIndex(mission.nouvel_index)}. Aucune consommation n’est calculée pour ce premier relevé : cet index devient la référence des prochains relevés.`
       : `Index précédent : ${valeurIndex(mission.ancien_index !== null && mission.ancien_index !== undefined ? mission.ancien_index : mission.index_precedent)}`
@@ -360,9 +360,8 @@ async function notifierMissionRealisee(db, missionId, options = {}) {
         + `Consommation enregistrée : ${valeurIndex(mission.consommation)} ${ctx.mesure}.`,
     `Type de relevé : ${initial ? 'premier relevé initial' : 'relevé périodique'}`
       + `${mission.releve_id_effectif ? ` (relevé #${mission.releve_id_effectif})` : ''}.`,
-    `Résultat : relevé contrôlé au Jour 3, finalisation confirmée et notification transmise au Responsable et à l’Administrateur. Mission #${mission.id} — statut ${mission.statut}.`,
-    `Transmission : ${dateHeureFr(mission.releve_cree_le || mission.updated_at || new Date())}.`,
-    'La classification de la consommation (normale, historique insuffisant, anomalie) est notifiée séparément : elle ne conditionne pas la réalisation de la mission.',
+    `Le dossier du Jour 2 a été vérifié et finalisé. Mission #${mission.id} — statut ${mission.statut}.`,
+    'La finalisation ne constitue pas une nouvelle lecture du compteur. La consommation est calculée uniquement à partir des index enregistrés.',
     'Consultez le détail de la mission dans le planning des contrôles.',
   ];
 
@@ -371,7 +370,7 @@ async function notifierMissionRealisee(db, missionId, options = {}) {
     mission,
     sujet,
     lignes.join('\n'),
-    `${PREFIXE_EVENEMENT}${mission.id}:terminee:${mission.releve_id_effectif || options.releveId || 'sans-releve'}`
+    `${PREFIXE_EVENEMENT}${mission.id}:jour3-finalise:${mission.releve_id_effectif || options.releveId || 'sans-releve'}:${dateSeule(mission.date_finalisation_reelle)}`
   );
 }
 
@@ -423,7 +422,7 @@ async function notifierMissionSansResultat(db, mission) {
     `Intervention signalée comme démarrée, mais résultat non transmis : l’Agent ${ctx.agent}${ctx.identifiantAgent ? ` (${ctx.identifiantAgent})` : ''} a ouvert la mission du compteur ${ctx.compteur} (${ctx.service}) de l’abonné ${ctx.abonne}, référence ${ctx.reference}, dans le quartier ${ctx.quartier}, sans enregistrer de relevé ni de motif de non-réalisation.`,
     enteteMission(ctx, mission),
     `Mission #${mission.id} — statut ${mission.statut}. Le contrôle reste en attente de réalisation ou de justification et n’est pas compté comme réalisé.`,
-    `Échéance de traitement : ${dateFr(mission.date_limite || mission.date_prevue)}. Alerte générée le ${dateHeureFr(new Date())}, après cette échéance.`,
+    `Alerte générée le ${dateHeureFr(new Date())}, après l’échéance de la journée prévue.`,
   ];
   return diffuser(
     db,
@@ -435,9 +434,8 @@ async function notifierMissionSansResultat(db, mission) {
 }
 
 /* ---------------------------------------------------------
-   4. Missions non réalisées après leur échéance de traitement
-   Appelé par le planificateur serveur après date_limite. Pour les
-   nouvelles missions Jour 2, cette échéance est le Jour 3.
+   4. Descente Jour 2 non réalisée ou résultat non transmis.
+   Appelé après la fin de la journée de descente prévue.
 --------------------------------------------------------- */
 async function notifierMissionsEnAttente(db = pool) {
   const aujourdhui = dateSeule(
@@ -452,7 +450,6 @@ async function notifierMissionsEnAttente(db = pool) {
   const result = await db.query(
     `SELECT mc.id, mc.campagne_id,
        mc.date_prevue::text AS date_prevue,
-       mc.date_limite::text AS date_limite,
        mc.date_visite_reelle::text AS date_visite_reelle,
        mc.statut, mc.resultat_visite, mc.motif_reprogrammation,
        cc.mois::text AS campagne_mois,
@@ -475,7 +472,7 @@ async function notifierMissionsEnAttente(db = pool) {
        AND LOWER(TRIM(agent.statut)) = 'actif'
      LEFT JOIN users responsable ON responsable.id = cc.created_by
      WHERE mc.statut IN ('PLANIFIEE', 'EN_COURS')
-       AND COALESCE(mc.date_limite, mc.date_prevue) < $1::date
+       AND mc.date_prevue < $1::date
        AND mc.date_visite_reelle IS NULL
        AND mc.releve_id IS NULL
      ORDER BY mc.date_prevue, mc.id`,
@@ -485,22 +482,24 @@ async function notifierMissionsEnAttente(db = pool) {
   let crees = 0;
   for (const mission of result.rows) {
     const ctx = contexteMission(mission);
-    if (ctx.jour !== 2 && ctx.jour !== 3) continue;
+    // date_prevue représente uniquement la descente terrain (Jour 2).
+    // Le Jour 3 est suivi séparément via date_limite.
+    if (ctx.jour !== 2) continue;
 
     if (String(mission.statut || '').toUpperCase() === 'EN_COURS') {
       crees += await notifierMissionSansResultat(db, mission);
       continue;
     }
 
-    const sujet = `Mission non réalisée après échéance — ${ctx.quartier} — ${ctx.compteur}`;
+    const sujet = `Mission non réalisée — Jour ${ctx.jour} — ${ctx.quartier} — ${ctx.compteur}`;
     const lignes = [
       `Mission non réalisée à la date prévue : la mission attribuée à l’Agent ${ctx.agent}${ctx.identifiantAgent ? ` (${ctx.identifiantAgent})` : ''} concernant le contrôle du compteur ${ctx.compteur} (${ctx.service}) de l’abonné ${ctx.abonne}, référence ${ctx.reference}, dans le quartier ${ctx.quartier}, était prévue le ${dateFr(mission.date_prevue)} (${libelleJour(ctx.jour)}).`,
       `Campagne : ${mission.campagne_mois ? `mois ${dateFr(mission.campagne_mois).slice(3)}` : 'non datée'}`
         + `${mission.campagne_debut && mission.campagne_fin ? `, du ${dateFr(mission.campagne_debut)} au ${dateFr(mission.campagne_fin)}` : ''}. `
-        + `Cycle : préparation Web le ${dateFr(ctx.debutCycle)}, descente terrain le ${dateFr(ctx.jour2)}, contrôle et finalisation le ${dateFr(ctx.jour3)}.`,
+        + `Cycle : préparation le ${dateFr(ctx.debutCycle)}, descente terrain le ${dateFr(ctx.jour2)}, puis finalisation des mêmes dossiers le ${dateFr(ctx.jour3)}.`,
       'À la fin de la journée prévue, aucune intervention terminée et aucun résultat transmis n’ont été enregistrés pour cette mission.',
       `Mission #${mission.id} — statut ${mission.statut}. Le contrôle reste en attente de réalisation ou de justification et reste visible dans le suivi du Responsable.`,
-      `Échéance de traitement : ${dateFr(mission.date_limite || mission.date_prevue)}. Alerte générée le ${dateHeureFr(new Date())}, après cette échéance.`,
+      `Alerte générée le ${dateHeureFr(new Date())}, après l’échéance de la journée prévue.`,
     ];
     crees += await diffuser(
       db,
@@ -514,10 +513,87 @@ async function notifierMissionsEnAttente(db = pool) {
   return crees;
 }
 
+
+/* ---------------------------------------------------------
+   5. Dossiers du Jour 2 dont la finalisation Jour 3 est en retard.
+   Le rappel n'est envoyé que si une visite a déjà été enregistrée,
+   que l'échéance est passée et que le Jour 3 n'est pas confirmé.
+   Destinataires : Agent concerné et Responsable de campagne.
+--------------------------------------------------------- */
+async function notifierFinalisationsEnRetard(db = pool) {
+  const aujourdhui = dateSeule(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: process.env.APP_TIME_ZONE || 'Indian/Antananarivo',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date())
+  );
+  const result = await db.query(
+    `SELECT mc.id, mc.date_prevue::text AS date_prevue,
+       mc.date_limite::text AS date_limite,
+       mc.date_visite_reelle::text AS date_visite_reelle,
+       mc.statut, mc.resultat_visite, mc.releve_id,
+       cc.mois::text AS campagne_mois,
+       cc.date_debut::text AS campagne_debut,
+       cc.date_fin::text AS campagne_fin,
+       cc.statut AS campagne_statut,
+       a.numero_abonne, a.nom AS abonne_nom, a.prenom AS abonne_prenom,
+       a.quartier, a.commune,
+       c.numero_compteur, c.type AS type_compteur,
+       agent.id AS agent_id, agent.email AS agent_email,
+       agent.nom AS agent_nom, agent.prenom AS agent_prenom,
+       agent.identifiant AS agent_identifiant,
+       responsable.email AS responsable_email
+     FROM missions_controle mc
+     INNER JOIN campagnes_controle cc ON cc.id = mc.campagne_id AND cc.statut = 'PUBLIEE'
+     INNER JOIN abonnes a ON a.id = mc.abonne_id AND LOWER(TRIM(a.statut)) = 'actif'
+     INNER JOIN compteurs c ON c.id = mc.compteur_id
+     INNER JOIN users agent ON agent.id = mc.agent_id
+       AND UPPER(TRIM(agent.role)) = 'AGENT'
+       AND LOWER(TRIM(agent.statut)) = 'actif'
+     LEFT JOIN users responsable ON responsable.id = cc.created_by
+     WHERE mc.date_limite < $1::date
+       AND mc.date_visite_reelle IS NOT NULL
+       AND mc.date_finalisation_reelle IS NULL
+       AND mc.statut IN ('EN_COURS', 'A_REPROGRAMMER')
+     ORDER BY mc.date_limite, mc.id`,
+    [aujourdhui]
+  );
+
+  let crees = 0;
+  for (const mission of result.rows) {
+    const cycle = trouverCyclePourDate(mission.date_prevue, mission.campagne_debut, mission.campagne_fin);
+    if (!cycle || cycle.jour !== 2) continue;
+    const retard = Math.max(1, Math.round((Date.parse(`${aujourdhui}T00:00:00Z`) - Date.parse(`${dateSeule(mission.date_limite)}T00:00:00Z`)) / 86400000));
+    const abonne = nomComplet(mission.abonne_prenom, mission.abonne_nom, 'abonné');
+    const quartier = String(mission.quartier || '').trim() || 'quartier non renseigné';
+    const compteur = String(mission.numero_compteur || '').trim() || 'compteur non renseigné';
+    const agent = nomComplet(mission.agent_prenom, mission.agent_nom, `Agent #${mission.agent_id}`);
+    const sujet = `Retard de finalisation — Jour 3 — ${quartier} — ${compteur}`;
+    const message = [
+      `RETARD DE FINALISATION : le dossier de contrôle réalisé au Jour 2 pour l'abonné ${abonne} (référence ${mission.numero_abonne || 'non renseignée'}) et le compteur ${compteur} dans le quartier ${quartier} devait être finalisé le ${dateFr(mission.date_limite)}.`,
+      `L'Agent ${agent} a enregistré le résultat de la visite le ${dateFr(mission.date_visite_reelle)}, mais la finalisation du Jour 3 n'est pas encore confirmée.`,
+      `Retard constaté : ${retard} jour${retard > 1 ? 's' : ''}. Il reste à vérifier les données du Jour 2 et à confirmer la finalisation ; aucune nouvelle lecture du compteur n'est demandée par ce rappel.`,
+      `Mission #${mission.id} — statut actuel : ${mission.statut}.`,
+    ].join(' ');
+    const cle = `${PREFIXE_EVENEMENT}${mission.id}:retard-finalisation:${dateSeule(mission.date_limite)}`;
+    const recipients = [mission.agent_email, mission.responsable_email].filter(Boolean);
+    const seen = new Set();
+    for (const recipient of recipients) {
+      const normalized = String(recipient).trim().toLowerCase();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      const created = await creerNotificationMission(db, normalized, sujet, message, cle);
+      if (created) crees += 1;
+    }
+  }
+  return crees;
+}
+
 module.exports = {
   notifierMissionRealisee,
   notifierMissionImpossible,
   notifierMissionsEnAttente,
+  notifierFinalisationsEnRetard,
   chargerMission,
   jourDuCycle,
   dateFr,

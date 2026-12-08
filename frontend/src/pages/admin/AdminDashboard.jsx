@@ -472,9 +472,10 @@ function AdminDashboard() {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/80 px-4 py-2.5 text-sm font-medium text-slate-700 backdrop-blur-sm">
-                <CalendarDays size={18} className="text-amber-500" />
-                <span>{formatCurrentMonth()}</span>
+              {/* Date courante : badge opaque pour rester lisible sur l'image de fond. */}
+              <div className="jr-dashboard-date inline-flex items-center gap-2.5 rounded-2xl px-4 py-2.5 text-sm font-semibold">
+                <CalendarDays size={18} className="shrink-0" aria-hidden="true" />
+                <span className="whitespace-nowrap">{formatCurrentMonth()}</span>
               </div>
 
               <motion.button

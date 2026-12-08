@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { adresseAbonneSql } = require('../utils/adresseAbonneSql');
 const {
   synchronizeAnomalies,
 } = require('./anomalieController');
@@ -989,7 +990,7 @@ async function getAgentCompteurs(
 
           a.prenom AS abonne_prenom,
 
-          a.adresse AS abonne_adresse,
+          ${adresseAbonneSql('a')} AS abonne_adresse,
 
           a.telephone AS abonne_telephone,
 
@@ -1088,6 +1089,8 @@ async function getAgentAbonnes(
           a.prenom,
 
           a.adresse,
+
+          ${adresseAbonneSql('a')} AS adresse_complete,
 
           a.telephone,
 
@@ -1651,7 +1654,7 @@ async function getAgentAnomalies(
 
             a.prenom AS abonne_prenom,
 
-            a.adresse AS abonne_adresse
+            ${adresseAbonneSql('a')} AS abonne_adresse
 
           FROM ${ANOMALIES_SQL} an
 

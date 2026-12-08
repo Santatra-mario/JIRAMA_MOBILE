@@ -45,6 +45,7 @@ const {
   getMissionsAgent,
   getMissionAgent,
   modifierStatutMissionAgent,
+  finaliserMissionAgent,
 } = require('../controllers/controleController');
 
 
@@ -98,6 +99,13 @@ router.patch(
   verifyToken,
   checkRole('AGENT'),
   modifierStatutMissionAgent
+);
+
+router.patch(
+  '/missions/:id/finaliser',
+  verifyToken,
+  checkRole('AGENT'),
+  finaliserMissionAgent
 );
 
 

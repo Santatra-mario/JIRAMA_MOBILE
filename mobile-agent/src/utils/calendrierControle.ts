@@ -3,8 +3,8 @@ import { JIRAMA_HOLIDAYS } from '../config/env';
 
 export type CycleControle = {
   numero: number;
-  preparation: string;
-  descente: string;
+  preparation: string; // Jour 1 : première descente terrain
+  descente: string; // Jour 2 : deuxième descente terrain
   finalisation: string;
 };
 
@@ -98,6 +98,7 @@ export function findMissionCycle(mission: {
     mission.date_fin
   ).find(
     (item) =>
+      item.preparation === planned ||
       item.descente === planned ||
       item.finalisation === planned
   );
@@ -106,7 +107,7 @@ export function findMissionCycle(mission: {
 
   return {
     ...cycle,
-    day: cycle.descente === planned ? 2 : 3,
+    day: cycle.preparation === planned ? 1 : cycle.descente === planned ? 2 : 3,
   };
 }
 

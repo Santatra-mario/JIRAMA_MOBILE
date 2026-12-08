@@ -18,6 +18,11 @@ import {
 import { ErrorBlock, LoadingBlock, PageContainer } from '../../components/AgentUI';
 import type { AgentDashboardData, AgentMission } from '../../types/agent';
 import { COLORS } from '../../theme/colors';
+import {
+  canStartDescente,
+  isDossierFinalise,
+  isJour2Effectue,
+} from '../../utils/missionWorkflow';
 
 export type AgentPageKey =
   | 'dashboard'
@@ -25,6 +30,10 @@ export type AgentPageKey =
   | 'abonnes'
   | 'releves'
   | 'missions'
+  | 'mesMissions'
+  | 'quartiers'
+  | 'finalisation'
+  | 'recapTournee'
   | 'anomalies'
   | 'notifications'
   | 'audit'
@@ -114,6 +123,10 @@ export default function AgentDashboardScreen({
   ).length;
   const pending = missions.filter(
     (mission) => String(mission.statut || '').toUpperCase() === 'PLANIFIEE',
+  ).length;
+  const controlesARealiser = missions.filter(canStartDescente).length;
+  const dossiersAFinaliser = missions.filter(
+    (mission) => isJour2Effectue(mission) && !isDossierFinalise(mission),
   ).length;
   const anomalies = Number(stats.anomalies ?? data?.anomaliesRecentes?.length ?? 0);
 
@@ -255,6 +268,8 @@ export default function AgentDashboardScreen({
       </View>
 
       <View style={styles.quickGrid}>
+        <QuickAccess label="Descente" icon="location-outline" tone="orange" badge={controlesARealiser} onPress={() => onNavigate('mesMissions')} />
+        <QuickAccess label="Finalisation" icon="checkmark-done-outline" tone="green" badge={dossiersAFinaliser} onPress={() => onNavigate('finalisation')} />
         <QuickAccess label="Abonnés" icon="people-outline" tone="blue" onPress={() => onNavigate('abonnes')} />
         <QuickAccess label="Compteurs" icon="speedometer-outline" tone="blue" onPress={() => onNavigate('compteurs')} />
         <QuickAccess label="Relevés" icon="clipboard-outline" tone="green" onPress={() => onNavigate('releves')} />
@@ -348,11 +363,13 @@ function QuickAccess({
   label,
   icon,
   tone,
+  badge,
   onPress,
 }: {
   label: string;
   icon: React.ComponentProps<typeof Ionicons>['name'];
   tone: MetricTone;
+  badge?: number;
   onPress: () => void;
 }) {
   const color = toneColor(tone);
@@ -366,6 +383,11 @@ function QuickAccess({
       <View style={[styles.quickIconWrap, { backgroundColor: color + '16' }]}>
         <Ionicons name={icon} size={25} color={color} />
       </View>
+      {typeof badge === 'number' && badge > 0 ? (
+        <View style={styles.quickBadge}>
+          <Text style={styles.quickBadgeText}>{badge > 99 ? '99+' : String(badge)}</Text>
+        </View>
+      ) : null}
       <Text numberOfLines={1} style={styles.quickLabel}>{label}</Text>
     </Pressable>
   );
@@ -454,6 +476,19 @@ function getInitials(first?: string | null, last?: string | null) {
 }
 
 const styles = StyleSheet.create({
+  quickBadge: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 5,
+    backgroundColor: COLORS.danger,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickBadgeText: { color: COLORS.white, fontSize: 9, fontWeight: '900' },
   welcomeBlock: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 15 },
   welcomeCopy: { flex: 1, minWidth: 0 },
   greeting: { color: '#52647B', fontSize: 23, fontWeight: '500' },

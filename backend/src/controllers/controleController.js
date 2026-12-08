@@ -2,8 +2,9 @@ const pool = require('../config/db');
 const { logAudit } = require('../utils/auditLogger');
 const {
   notifierMissionImpossible,
-  notifierMissionsEnAttente,
   notifierMissionRealisee,
+  notifierMissionsEnAttente,
+  notifierFinalisationsEnRetard,
 } = require('../services/missionNotificationService');
 const {
   construireCycles,
@@ -18,7 +19,6 @@ const STATUTS_MISSION = new Set([
   'EN_ATTENTE',
   'PLANIFIEE',
   'EN_COURS',
-  'A_CONTROLER',
   'TERMINEE',
   'A_REPROGRAMMER',
   'ANNULEE',
@@ -109,6 +109,33 @@ function dansPeriode(date, debut, fin) {
   return dateValide(date) && date >= debut && date <= fin;
 }
 
+/* Les deux échéances sont calculées séparément sans stocker un statut
+   quotidien en base : le serveur reste la référence, en dates ISO locales. */
+function statutEcheance(datePrevue, effectuee, aujourdhui = dateDuJourJirama()) {
+  if (effectuee) return 'EFFECTUE';
+  const date = dateSeule(datePrevue);
+  if (!dateValide(date)) return 'A_VENIR';
+  if (date < aujourdhui) return 'EN_RETARD';
+  if (date === aujourdhui) return 'EN_COURS';
+  return 'A_VENIR';
+}
+
+function enrichirStatutsMission(mission, aujourdhui = dateDuJourJirama()) {
+  const statut = String(mission.statut || '').toUpperCase();
+  const jour2Effectue = Boolean(mission.date_visite_reelle) || Boolean(mission.releve_id);
+  const jour3Effectue = Boolean(mission.date_finalisation_reelle)
+    || (statut === 'TERMINEE' && jour2Effectue); // compatibilité avec les missions historiques
+  return {
+    ...mission,
+    date_jour2: mission.date_prevue || null,
+    date_jour3: mission.date_limite || null,
+    statut_jour2: statutEcheance(mission.date_prevue, jour2Effectue, aujourdhui),
+    statut_jour3: statutEcheance(mission.date_limite, jour3Effectue, aujourdhui),
+    jour2_effectue: jour2Effectue,
+    jour3_effectue: jour3Effectue,
+  };
+}
+
 function bornesJoursControle(debutValue, finValue) {
   const cycles = construireCycles(debutValue, finValue);
   if (!cycles.length) return { debut: '', fin: '', valides: false };
@@ -168,7 +195,7 @@ async function notifierMissionAssignee(client, missionId, evenementCle) {
            AND mc_jour.date_prevue = mc.date_prevue
            AND mc_jour.statut <> 'ANNULEE') AS nombre_missions_jour,
        a.numero_abonne, a.nom AS abonne_nom, a.prenom AS abonne_prenom,
-       a.adresse, a.quartier, a.commune, a.latitude, a.longitude,
+       a.adresse, a.quartier, a.fokontany, a.commune, a.latitude, a.longitude,
        c.id AS compteur_id, c.numero_compteur, c.type AS type_compteur,
        agent.id AS agent_id, agent.email AS agent_email,
        agent.nom AS agent_nom, agent.prenom AS agent_prenom,
@@ -216,14 +243,14 @@ async function notifierMissionAssignee(client, missionId, evenementCle) {
   const jour3 = cycle?.finalisation || '';
   const nombreJour = Number(mission.nombre_missions_jour || 0);
   const message = [
-    `Le Responsable ${responsable} vous a affecté une mission de vérification du relevé de l'abonné ${abonne}, référence ${mission.numero_abonne || 'non renseignée'}, quartier ${mission.quartier || 'non renseigné'}, situé à ${adresse}.`,
+    `Le Responsable ${responsable} vous a affecté une mission de vérification du relevé de l'abonné ${abonne}, référence ${mission.numero_abonne || 'non renseignée'}, fokontany ${mission.fokontany || 'non renseigné'}, quartier ${mission.quartier || 'non renseigné'}, situé à ${adresse}.`,
     `Compteur concerné : ${mission.numero_compteur || 'non renseigné'} (identifiant ${mission.compteur_id}), service : ${service}.`,
-    `Date prévue du contrôle : ${dateLisible(mission.date_prevue)}${jour === 2 ? ' (Jour 2 · descente terrain)' : jour === 3 ? ' (Jour 3 · contrôle et finalisation)' : ''}. Date limite d'exécution : ${dateLisible(mission.date_limite)}.`,
+    `Date de descente terrain : ${dateLisible(mission.date_prevue)} (Jour 2). Date de vérification et de finalisation des mêmes dossiers : ${dateLisible(mission.date_limite)} (Jour 3).`,
     jour2 && jour3 ? `Cycle de trois jours : Jour 1 préparation le ${dateLisible(debutCycle)}, Jour 2 le ${dateLisible(jour2)}, Jour 3 le ${dateLisible(jour3)}.` : '',
     `Mission #${mission.id}, créée le ${dateHeureLisible(mission.created_at)}, parmi ${nombreJour} mission${nombreJour > 1 ? 's' : ''} de votre planning à cette date. Index précédent connu : ${indexPrecedent}. Date du relevé précédent : ${dateLisible(mission.dernier_releve)}.`,
     `Agent affecté : ${mission.agent_prenom || ''} ${mission.agent_nom || ''}${mission.agent_identifiant ? ` (${mission.agent_identifiant})` : ''}. Responsable : ${responsable}.`,
-    `${coordonnees} Statut : ${mission.statut}. Mission de suivi périodique : ${mission.suivi_periodique ? 'oui' : 'non'}.`,
-    "Veuillez vous rendre sur place pour vérifier l'identité de l'abonné, le compteur et l'index réel, puis enregistrer le résultat du contrôle.",
+    `${coordonnees} Statut : ${mission.statut}.`,
+    "Au Jour 2, rendez-vous chez l'abonné pour relever l'index réel et enregistrer le résultat de la visite. Au Jour 3, vérifiez et finalisez ce même dossier : aucune nouvelle lecture automatique n'est demandée.",
     'Retrouvez cette mission dans votre espace : /dashboard/agent/missions',
     mission.observations ? `Consignes du Responsable : ${mission.observations}.` : '',
   ].join(' ');
@@ -305,60 +332,29 @@ async function getCiblesControle(req, res) {
     const moisSuivant = new Date(`${mois}T00:00:00Z`);
     moisSuivant.setUTCMonth(moisSuivant.getUTCMonth() + 1);
     const finMois = moisSuivant.toISOString().slice(0, 10);
-    const anomaliesTableResult = await pool.query(
-      `SELECT EXISTS (
-         SELECT 1 FROM information_schema.tables
-         WHERE table_schema = current_schema() AND table_name = 'anomalies'
-       ) AS disponible`
-    );
-    const anomalieOuverteExpression = anomaliesTableResult.rows[0]?.disponible
-      ? `COALESCE(EXISTS (
-           SELECT 1 FROM anomalies an
-           WHERE an.releve_id = l.id
-             AND UPPER(TRIM(COALESCE(an.statut, ''))) IN ('NOUVELLE', 'EN_COURS')
-         ), FALSE) AS anomalie_ouverte`
-      : 'FALSE AS anomalie_ouverte';
     const result = await pool.query(
       `SELECT
          a.id AS abonne_id, a.numero_abonne, a.nom AS abonne_nom, a.prenom AS abonne_prenom,
          a.adresse,
          NULLIF(BTRIM(REGEXP_REPLACE(a.quartier, '\\s+', ' ', 'g')), '') AS quartier,
+         /* Localisation d'affectation : le fokontany réellement enregistré sur
+            la fiche de l'abonné, jamais le quartier d'adresse. */
+         COALESCE(
+           NULLIF(BTRIM(REGEXP_REPLACE(a.fokontany, '\\s+', ' ', 'g')), ''),
+           NULLIF(BTRIM(REGEXP_REPLACE(fk.nom, '\\s+', ' ', 'g')), '')
+         ) AS fokontany,
          a.commune, a.latitude, a.longitude,
          c.id AS compteur_id, c.numero_compteur, c.type AS type_compteur,
-         l.id AS dernier_releve_id,
-         l.date_releve::text AS dernier_releve,
-         l.ancien_index AS ancien_index_dernier_releve,
-         l.nouvel_index AS dernier_index,
-         l.consommation AS derniere_consommation,
-         l.type_releve AS type_dernier_releve,
-         COALESCE(zero_historique.nombre_zero_sur_3, 0)::int AS nombre_zero_sur_3,
-         COALESCE(
-           l.type_releve = 'PERIODIQUE'
-             AND l.ancien_index IS NOT NULL
-             AND l.nouvel_index IS NOT NULL
-             AND l.nouvel_index = l.ancien_index,
-           FALSE
-         ) AS index_identique_a_verifier,
-         ${anomalieOuverteExpression},
+         l.date_releve::text AS dernier_releve, l.nouvel_index AS dernier_index,
          m.id AS mission_existante_id, m.statut AS mission_existante_statut
        FROM abonnes a
        INNER JOIN compteurs c ON c.abonne_id = a.id
+       LEFT JOIN fokontany fk ON fk.id = a.fokontany_id
        LEFT JOIN LATERAL (
-         SELECT id, date_releve, date_ancien_releve, ancien_index, nouvel_index, consommation, type_releve
+         SELECT date_releve, nouvel_index
          FROM releves WHERE compteur_id = c.id
          ORDER BY date_releve DESC, id DESC LIMIT 1
        ) l ON TRUE
-       LEFT JOIN LATERAL (
-         SELECT COUNT(*) FILTER (WHERE recent.consommation = 0)::int AS nombre_zero_sur_3
-         FROM (
-           SELECT rp.consommation
-           FROM releves rp
-           WHERE rp.compteur_id = c.id
-             AND COALESCE(UPPER(TRIM(rp.type_releve)), 'PERIODIQUE') = 'PERIODIQUE'
-           ORDER BY rp.date_releve DESC, rp.id DESC
-           LIMIT 3
-         ) recent
-       ) zero_historique ON TRUE
        LEFT JOIN LATERAL (
          SELECT mc.id, mc.statut
          FROM missions_controle mc
@@ -370,7 +366,7 @@ async function getCiblesControle(req, res) {
        ) m ON TRUE
        WHERE LOWER(TRIM(a.statut)) = 'actif'
          AND UPPER(TRIM(c.statut)) = 'ACTIF'
-       ORDER BY NULLIF(TRIM(a.quartier), ''), a.nom, a.prenom, c.numero_compteur`,
+       ORDER BY COALESCE(NULLIF(TRIM(a.fokontany), ''), NULLIF(TRIM(fk.nom), '')), a.nom, a.prenom, c.numero_compteur`,
       [mois]
     );
     /* Abonnés actifs sans aucun compteur actif : ils ne peuvent pas produire
@@ -380,14 +376,19 @@ async function getCiblesControle(req, res) {
       `SELECT a.id AS abonne_id, a.numero_abonne, a.nom AS abonne_nom,
          a.prenom AS abonne_prenom,
          NULLIF(BTRIM(REGEXP_REPLACE(a.quartier, '\\s+', ' ', 'g')), '') AS quartier,
+         COALESCE(
+           NULLIF(BTRIM(REGEXP_REPLACE(a.fokontany, '\\s+', ' ', 'g')), ''),
+           NULLIF(BTRIM(REGEXP_REPLACE(fk.nom, '\\s+', ' ', 'g')), '')
+         ) AS fokontany,
          a.adresse
        FROM abonnes a
+       LEFT JOIN fokontany fk ON fk.id = a.fokontany_id
        WHERE LOWER(TRIM(a.statut)) = 'actif'
          AND NOT EXISTS (
            SELECT 1 FROM compteurs c
            WHERE c.abonne_id = a.id AND UPPER(TRIM(c.statut)) = 'ACTIF'
          )
-       ORDER BY NULLIF(TRIM(a.quartier), ''), a.nom, a.prenom`
+       ORDER BY COALESCE(NULLIF(TRIM(a.fokontany), ''), NULLIF(TRIM(fk.nom), '')), a.nom, a.prenom`
     );
     return res.json({
       status: 'success',
@@ -429,10 +430,11 @@ async function getCampagnesControle(req, res) {
          mc.motif_reprogrammation, mc.observations, mc.releve_id,
          mc.date_limite::text AS date_limite,
          mc.date_visite_reelle::text AS date_visite_reelle,
+         mc.date_finalisation_reelle::text AS date_finalisation_reelle,
          mc.suivi_periodique, mc.mission_parent_id,
          mc.version_affectation, mc.resultat_visite,
          a.numero_abonne, a.nom AS abonne_nom, a.prenom AS abonne_prenom,
-         a.adresse, a.quartier, a.commune, a.latitude, a.longitude, a.statut AS statut_abonne,
+         a.adresse, a.quartier, a.fokontany, a.commune, a.latitude, a.longitude, a.statut AS statut_abonne,
          a.telephone, a.region, a.fokontany, a.rue, a.repere,
          (SELECT string_agg(DISTINCT c_tous.type, '|')
           FROM compteurs c_tous
@@ -529,7 +531,7 @@ async function getCampagnesControle(req, res) {
     const campagneIds = [...campagnes.keys()];
     if (campagneIds.length) {
       const affectationsResult = await pool.query(
-        `SELECT ac.campagne_id, ac.agent_id, ac.quartier,
+        `SELECT ac.campagne_id, ac.agent_id, ac.quartier, ac.fokontany,
            u.nom AS agent_nom, u.prenom AS agent_prenom,
            u.identifiant AS agent_identifiant, u.statut AS agent_statut,
            u.email AS agent_email
@@ -545,6 +547,7 @@ async function getCampagnesControle(req, res) {
         campagne.affectations.push({
           agent_id: ligne.agent_id,
           quartier: ligne.quartier,
+          fokontany: ligne.fokontany,
           agent_nom: ligne.agent_nom,
           agent_prenom: ligne.agent_prenom,
           agent_identifiant: ligne.agent_identifiant,
@@ -579,7 +582,7 @@ async function creerCampagneControle(req, res) {
     return erreur(
       res,
       400,
-      'Les dates doivent rester dans le mois de la campagne et inclure le jour de préparation le Jour 2 de descente et le Jour 3 de contrôle/finalisation.'
+      'Les dates doivent rester dans le mois de la campagne et inclure le jour de préparation ainsi que les deux jours de terrain.'
     );
   }
 
@@ -670,7 +673,7 @@ async function modifierDatesCampagneControle(req, res) {
       return erreur(
         res,
         400,
-        'Les dates doivent rester dans le mois du planning et inclure le jour de préparation le Jour 2 de descente et le Jour 3 de contrôle/finalisation.'
+        'Les dates doivent rester dans le mois du planning et inclure le jour de préparation ainsi que les deux jours de terrain.'
       );
     }
 
@@ -740,7 +743,9 @@ async function ajouterMissionsControle(req, res) {
       const agentId = agentFourni ? idPositif(item.agent_id) : null;
       const datePrevue = item?.date_prevue || null;
       const nouvelleVisite = item?.nouvelle_visite === true;
-      const suiviPeriodique = item?.suivi_periodique === true;
+      /* Une nouvelle tournée est un nouveau lot d'abonnés.
+         La génération automatique d'une mission répétée sur le même compteur est désactivée. */
+      const suiviPeriodique = false;
       const observations = typeof item?.observations === 'string' ? item.observations.trim() : '';
       const priorite = item?.priorite ? String(item.priorite).toUpperCase() : null;
       if (observations.length > 1000) {
@@ -752,20 +757,16 @@ async function ajouterMissionsControle(req, res) {
         return erreur(res, 400, 'Un compteur ou un identifiant Agent est invalide.');
       }
       const joursControle = bornesJoursControle(campagne.date_debut, campagne.date_fin);
-      const cycleDatePrevue = datePrevue
+      const cycleMission = datePrevue
         ? trouverCyclePourDate(datePrevue, campagne.date_debut, campagne.date_fin)
         : null;
-      if (datePrevue && (
-        !joursControle.valides ||
-        !cycleDatePrevue ||
-        cycleDatePrevue.jour !== 2
-      )) {
+      if (datePrevue && (!joursControle.valides || cycleMission?.jour !== 2)) {
         await client.query('ROLLBACK');
         return erreur(
           res,
           400,
           joursControle.valides
-            ? `La date prévue doit correspondre à un jour de contrôle (du ${dateLisible(joursControle.debut)} au ${dateLisible(joursControle.fin)}). Le premier jour est réservé à la préparation.`
+            ? `La date de descente doit correspondre au Jour 2 d’un cycle. Le Jour 3 (${dateLisible(cycleMission?.finalisation)}) est réservé à la finalisation.`
             : 'Aucune date de contrôle n’est disponible dans la période du planning : le premier jour est réservé à la préparation.'
         );
       }
@@ -773,21 +774,20 @@ async function ajouterMissionsControle(req, res) {
         await client.query('ROLLBACK');
         return erreur(res, 400, 'Une mission publiée doit avoir un Agent et une date.');
       }
-      const dateLimite = campagne.statut === 'PUBLIEE' ? cycleDatePrevue?.finalisation || null : null;
+      const dateLimite = cycleMission?.jour === 2 ? cycleMission.finalisation : null;
       if (
         campagne.statut === 'PUBLIEE' &&
         (
           datePrevue < dateDuJourJirama() ||
           !joursControle.valides ||
-          !cycleDatePrevue ||
-          cycleDatePrevue.jour !== 2
+          cycleMission?.jour !== 2
         )
       ) {
         await client.query('ROLLBACK');
         return erreur(
           res,
           400,
-          `Date de publication : ${dateLisible(dateDuJourJirama())}. Choisissez la date de descente du Jour 2 d’un cycle complet du planning (${dateLisible(joursControle.debut)} au ${dateLisible(joursControle.fin)}).`
+          `Date de publication : ${dateLisible(dateDuJourJirama())}. Choisissez une date de descente (Jour 2) future. Le Jour 3 sera calculé automatiquement comme échéance de finalisation.`
         );
       }
       if (priorite && !['NORMALE', 'HAUTE', 'URGENTE'].includes(priorite)) {
@@ -900,7 +900,10 @@ async function enregistrerAffectationsControle(req, res) {
   const clesPaires = new Set();
   for (const item of pairesBrutes) {
     const agentId = idPositif(item?.agent_id);
-    const quartier = normaliserQuartier(item?.quartier);
+    /* La localisation affectée est le fokontany de la fiche abonné. Le champ
+       `fokontany` est prioritaire ; `quartier` reste accepté pour les clients
+       existants, mais sa valeur doit alors déjà être un fokontany. */
+    const quartier = normaliserQuartier(item?.fokontany ?? item?.quartier);
     if (!agentId || quartier === null) {
       return erreur(res, 400, 'Une affectation Agent → Quartier est invalide.');
     }
@@ -979,42 +982,58 @@ async function enregistrerAffectationsControle(req, res) {
       return erreur(res, 400, 'Un Agent sélectionné est introuvable, inactif ou ne possède plus le rôle AGENT.');
     }
 
-    /* Les quartiers doivent correspondre à des abonnés et compteurs actifs,
-       c'est-à-dire aux quartiers réellement disponibles dans la préparation. */
+    /* Les localisations doivent correspondre aux fokontany réellement
+       enregistrés sur les fiches des abonnés actifs ayant un compteur actif.
+       Le quartier d'adresse n'est jamais utilisé pour cette vérification. */
     const quartiersResult = await client.query(
-      `SELECT DISTINCT COALESCE(NULLIF(BTRIM(REGEXP_REPLACE(a.quartier, '\\s+', ' ', 'g')), ''), '') AS quartier
+      `SELECT DISTINCT COALESCE(
+         NULLIF(BTRIM(REGEXP_REPLACE(a.fokontany, '\\s+', ' ', 'g')), ''),
+         NULLIF(BTRIM(REGEXP_REPLACE(fk.nom, '\\s+', ' ', 'g')), ''),
+         ''
+       ) AS fokontany
        FROM abonnes a
        INNER JOIN compteurs c ON c.abonne_id = a.id
+       LEFT JOIN fokontany fk ON fk.id = a.fokontany_id
        WHERE LOWER(TRIM(a.statut)) = 'actif'
          AND UPPER(TRIM(c.statut)) = 'ACTIF'`
     );
-    const quartiersDisponibles = new Set(quartiersResult.rows.map((ligne) => ligne.quartier));
-    const quartiers = paires.length
+    /* Casse et espaces ne créent pas de doublons, mais chaque nom conserve son
+       libellé réel : la clé de comparaison reste normalisée. */
+    const fokontanyDisponibles = new Map();
+    for (const ligne of quartiersResult.rows) {
+      const nom = String(ligne.fokontany || '').trim();
+      const cle = nom.toLowerCase();
+      if (!fokontanyDisponibles.has(cle)) fokontanyDisponibles.set(cle, nom);
+    }
+    const quartiers = (paires.length
       ? [...new Set(paires.map((paire) => paire.quartier))]
-      : [...new Set(quartiersBruts.map(normaliserQuartier).filter((quartier) => quartier !== null))];
+      : [...new Set(quartiersBruts.map(normaliserQuartier).filter((quartier) => quartier !== null))]
+    ).map((valeur) => fokontanyDisponibles.get(valeur.trim().toLowerCase()) ?? valeur);
     if (!quartiers.length) {
       await client.query('ROLLBACK');
-      return erreur(res, 400, 'Veuillez sélectionner au moins un quartier à contrôler avant de poursuivre.');
+      return erreur(res, 400, 'Veuillez sélectionner au moins un fokontany à contrôler avant de poursuivre.');
     }
-    const quartierInconnu = quartiers.find((quartier) => !quartiersDisponibles.has(quartier));
+    const quartierInconnu = quartiers.find(
+      (quartier) => quartier !== '' && !fokontanyDisponibles.has(quartier.toLowerCase())
+    );
     if (quartierInconnu !== undefined) {
       await client.query('ROLLBACK');
-      return erreur(res, 400, `Le quartier « ${quartierInconnu || 'non renseigné'} » ne correspond à aucun abonné actif de ce mois.`);
+      return erreur(res, 400, `Le fokontany « ${quartierInconnu || 'non renseigné'} » ne correspond à aucun abonné actif de ce mois.`);
     }
 
     await client.query('DELETE FROM affectations_controle WHERE campagne_id = $1', [campagneId]);
     if (paires.length) {
       for (const paire of paires) {
         await client.query(
-          `INSERT INTO affectations_controle (campagne_id, agent_id, quartier, created_by)
-           VALUES ($1, $2, $3, $4)`,
+          `INSERT INTO affectations_controle (campagne_id, agent_id, quartier, fokontany, created_by)
+           VALUES ($1, $2, $3, $3, $4)`,
           [campagneId, paire.agent_id, paire.quartier, user.id]
         );
       }
     } else {
       await client.query(
-        `INSERT INTO affectations_controle (campagne_id, agent_id, quartier, created_by)
-         SELECT $1, a.agent_id, q.quartier, $2
+        `INSERT INTO affectations_controle (campagne_id, agent_id, quartier, fokontany, created_by)
+         SELECT $1, a.agent_id, q.quartier, q.quartier, $2
          FROM UNNEST($3::int[]) AS a(agent_id)
          CROSS JOIN UNNEST($4::text[]) AS q(quartier)`,
         [campagneId, user.id, agentIds, quartiers]
@@ -1022,9 +1041,9 @@ async function enregistrerAffectationsControle(req, res) {
     }
 
     /* ---------------------------------------------------------------
-       Génération des missions regroupées par quartier.
-       - Toutes les nouvelles visites de la campagne sont planifiées au Jour 2.
-       - Si plusieurs Agents sont affectés au même quartier, les abonnés
+       Génération des missions regroupées par fokontany de l'abonné.
+       - Tous les abonnés d'un même fokontany restent sur la même journée.
+       - Si plusieurs Agents sont affectés au même fokontany, les abonnés
          sont répartis entre eux de manière stable (par identifiant).
        - Tous les compteurs actifs de chaque abonné sont conservés comme
          missions distinctes pour préserver les historiques EAU/ÉLECTRICITÉ.
@@ -1035,13 +1054,12 @@ async function enregistrerAffectationsControle(req, res) {
       const generation = await client.query(
         `WITH affectations_par_quartier AS (
            SELECT
-             LOWER(BTRIM(REGEXP_REPLACE(ac.quartier, '\\s+', ' ', 'g'))) AS quartier_cle,
-             MIN(BTRIM(REGEXP_REPLACE(ac.quartier, '\\s+', ' ', 'g'))) AS quartier,
+             COALESCE(NULLIF(LOWER(BTRIM(REGEXP_REPLACE(COALESCE(ac.quartier, ''), '\\s+', ' ', 'g'))), ''), '__none__') AS quartier_cle,
+             MIN(COALESCE(NULLIF(BTRIM(REGEXP_REPLACE(COALESCE(ac.quartier, ''), '\\s+', ' ', 'g')), ''), '')) AS quartier,
              ARRAY_AGG(DISTINCT ac.agent_id ORDER BY ac.agent_id) AS agents
            FROM affectations_controle ac
            WHERE ac.campagne_id = $1
-             AND NULLIF(BTRIM(ac.quartier), '') IS NOT NULL
-           GROUP BY LOWER(BTRIM(REGEXP_REPLACE(ac.quartier, '\\s+', ' ', 'g')))
+           GROUP BY COALESCE(NULLIF(LOWER(BTRIM(REGEXP_REPLACE(COALESCE(ac.quartier, ''), '\\s+', ' ', 'g'))), ''), '__none__')
          ),
          abonnes_classes AS (
            SELECT apq.quartier_cle, apq.quartier, a.id AS abonne_id,
@@ -1049,7 +1067,12 @@ async function enregistrerAffectationsControle(req, res) {
              ROW_NUMBER() OVER (PARTITION BY apq.quartier_cle ORDER BY a.id) AS rang_abonne
            FROM affectations_par_quartier apq
            INNER JOIN abonnes a
-             ON LOWER(BTRIM(REGEXP_REPLACE(a.quartier, '\\s+', ' ', 'g'))) = apq.quartier_cle
+             ON COALESCE(
+                  NULLIF(LOWER(BTRIM(REGEXP_REPLACE(COALESCE(a.fokontany, ''), '\\s+', ' ', 'g'))), ''),
+                  (SELECT NULLIF(LOWER(BTRIM(REGEXP_REPLACE(f.nom, '\\s+', ' ', 'g'))), '')
+                   FROM fokontany f WHERE f.id = a.fokontany_id),
+                  '__none__'
+                ) = apq.quartier_cle
             AND LOWER(TRIM(a.statut)) = 'actif'
            WHERE EXISTS (
              SELECT 1 FROM compteurs cx
@@ -1069,28 +1092,14 @@ async function enregistrerAffectationsControle(req, res) {
                AND mc.compteur_id = c.id
                AND mc.statut <> 'ANNULEE'
            )
-         ),
-         quartiers_classes AS (
-           SELECT quartier_cle,
-             ROW_NUMBER() OVER (ORDER BY quartier_cle) AS rang_quartier,
-             COUNT(*) OVER () AS total_quartiers
-           FROM (SELECT DISTINCT quartier_cle FROM cibles) q
-         ),
-         numerotees AS (
-           SELECT cibles.*, qc.rang_quartier, qc.total_quartiers
-           FROM cibles
-           INNER JOIN quartiers_classes qc ON qc.quartier_cle = cibles.quartier_cle
          )
          INSERT INTO missions_controle
            (campagne_id, abonne_id, compteur_id, agent_id, date_prevue, statut, priorite,
             nouvelle_visite, suivi_periodique, date_limite, created_by, updated_by)
-         SELECT $1, abonne_id, compteur_id, agent_id,
-           $2::date,
+         SELECT $1, abonne_id, compteur_id, agent_id, $2::date,
            CASE WHEN $5::text = 'PUBLIEE' THEN 'PLANIFIEE' ELSE 'EN_ATTENTE' END,
-           'NORMALE', FALSE, FALSE,
-           CASE WHEN $5::text = 'PUBLIEE' THEN $3::date ELSE NULL END,
-           $4, $4
-         FROM numerotees
+           'NORMALE', FALSE, FALSE, $3::date, $4, $4
+         FROM cibles
          RETURNING id, agent_id, abonne_id, compteur_id, date_prevue::text AS date_prevue`,
         [campagneId, cycleTerrain.descente, cycleTerrain.finalisation, user.id, campagne.statut]
       );
@@ -1106,8 +1115,11 @@ async function enregistrerAffectationsControle(req, res) {
            COUNT(DISTINCT mc.abonne_id)::int AS abonnes,
            COUNT(DISTINCT mc.compteur_id)::int AS compteurs,
            COUNT(*) FILTER (WHERE mc.date_prevue = $2::date)::int AS jour2,
-           COUNT(*) FILTER (WHERE mc.date_prevue = $3::date)::int AS jour3,
-           ARRAY_REMOVE(ARRAY_AGG(DISTINCT NULLIF(TRIM(a.quartier), '')), NULL) AS quartiers
+           COUNT(*) FILTER (WHERE mc.date_limite = $3::date)::int AS finalisation,
+           ARRAY_REMOVE(ARRAY_AGG(DISTINCT COALESCE(
+             NULLIF(TRIM(a.fokontany), ''),
+             NULLIF(TRIM(a.quartier), '')
+           )), NULL) AS quartiers
          FROM missions_controle mc
          INNER JOIN users agent ON agent.id = mc.agent_id
          INNER JOIN abonnes a ON a.id = mc.abonne_id
@@ -1116,16 +1128,16 @@ async function enregistrerAffectationsControle(req, res) {
         [campagneId, cycleTerrain.descente, cycleTerrain.finalisation, missionsCreees.map((m) => m.id)]
       );
       for (const ligne of recap.rows) {
-        const quartiersTexte = (ligne.quartiers || []).filter(Boolean).join(', ') || 'quartier non renseigné';
+        const quartiersTexte = (ligne.quartiers || []).filter(Boolean).join(', ') || 'fokontany non renseigné';
         const agentNom = `${ligne.prenom || ''} ${ligne.nom || ''}`.trim() || ligne.identifiant || `Agent #${ligne.agent_id}`;
         const responsable = `${user.prenom || ''} ${user.nom || ''}`.trim() || 'le Responsable';
         await creerNotification(
           client,
           ligne.email,
-          'Nouvelle affectation — Contrôle de quartier',
+          'Nouvelle affectation — Contrôle de fokontany',
           [
-            `Le Responsable ${responsable} vous a affecté le contrôle du quartier ${quartiersTexte} (planning #${campagneId}).`,
-            `${ligne.abonnes} abonné${ligne.abonnes > 1 ? 's' : ''} actif${ligne.abonnes > 1 ? 's' : ''} et ${ligne.compteurs} compteur${ligne.compteurs > 1 ? 's' : ''} à contrôler vous sont attribués pour la descente du Jour 2 (${dateLisible(cycleTerrain.descente)}). Le Jour 3 (${dateLisible(cycleTerrain.finalisation)}) est réservé à la vérification des relevés et à la finalisation des missions.`,
+            `Le Responsable ${responsable} vous a affecté le contrôle du fokontany ${quartiersTexte} (planning #${campagneId}).`,
+            `${ligne.abonnes} abonné${ligne.abonnes > 1 ? 's' : ''} actif${ligne.abonnes > 1 ? 's' : ''} et ${ligne.compteurs} compteur${ligne.compteurs > 1 ? 's' : ''} à contrôler vous sont attribués : ${ligne.jour2} visite${ligne.jour2 > 1 ? 's' : ''} prévue${ligne.jour2 > 1 ? 's' : ''} au Jour 2 (${dateLisible(cycleTerrain.descente)}), puis les mêmes dossiers à finaliser au Jour 3 (${dateLisible(cycleTerrain.finalisation)}).`,
             `Agent destinataire : ${agentNom}.`,
             'Consultez la liste de vos abonnés et de vos compteurs dans votre espace Missions : /dashboard/agent/missions',
           ].join(' '),
@@ -1135,7 +1147,7 @@ async function enregistrerAffectationsControle(req, res) {
     }
 
     const result = await client.query(
-      `SELECT ac.agent_id, ac.quartier,
+      `SELECT ac.agent_id, ac.quartier, ac.fokontany,
          u.nom AS agent_nom, u.prenom AS agent_prenom,
          u.identifiant AS agent_identifiant, u.statut AS agent_statut,
          u.email AS agent_email
@@ -1154,7 +1166,7 @@ async function enregistrerAffectationsControle(req, res) {
       resourceId: campagneId,
       details: {
         agents: agentIds.length,
-        quartiers: quartiers.length,
+        fokontany: quartiers.length,
         missions_creees: missionsCreees.length,
       },
     });
@@ -1231,7 +1243,7 @@ async function publierCampagneControle(req, res) {
       return erreur(
         res,
         400,
-        `Aucune date de contrôle n’est disponible pour ${campagne.mois}. Le Jour 1 (${dateLisible(campagne.date_debut)}) est réservé à la préparation ; les visites sont prévues au Jour 2 et le contrôle/finalisation au Jour 3.`
+        `Aucune date de contrôle n’est disponible pour ${campagne.mois}. Le premier jour (${dateLisible(campagne.date_debut)}) est réservé à la préparation ; le planning doit inclure les deux jours de terrain suivants.`
       );
     }
     for (const mission of missionsActives) {
@@ -1240,15 +1252,13 @@ async function publierCampagneControle(req, res) {
         await client.query('ROLLBACK');
         return erreur(res, 400, 'Chaque mission doit avoir un Agent actif et une date prévue avant publication.');
       }
-      if (
-        datePrevue < datePublication ||
-        !estJourTerrain(datePrevue, campagne.date_debut, campagne.date_fin)
-      ) {
+      const cycleMission = trouverCyclePourDate(datePrevue, campagne.date_debut, campagne.date_fin);
+      if (datePrevue < datePublication || cycleMission?.jour !== 2) {
         await client.query('ROLLBACK');
         return erreur(
           res,
           400,
-          `La date de contrôle prévue (${dateLisible(datePrevue)}) est incompatible. Choisissez un jour de terrain futur dans un cycle complet du planning (${dateLisible(joursControle.debut)} au ${dateLisible(joursControle.fin)}).`
+          `La date de descente prévue (${dateLisible(datePrevue)}) doit être un Jour 2 futur. Le Jour 3 de finalisation est calculé automatiquement.`
         );
       }
       const agent = await verifierUtilisateur(client, mission.agent_id, 'AGENT');
@@ -1270,18 +1280,13 @@ async function publierCampagneControle(req, res) {
       [userId, campagneId]
     );
     for (const mission of missionsActives) {
-      const datePrevue = dateSeule(mission.date_prevue);
-      const cycleMission = trouverCyclePourDate(datePrevue, campagne.date_debut, campagne.date_fin);
-      /* Nouvelle mission Jour 2 : la date limite est le Jour 3 consacré
-         au contrôle/finalisation. Les anciennes missions Jour 3 gardent
-         leur date prévue comme échéance pour ne pas réécrire l'historique. */
-      const dateLimite = cycleMission?.jour === 2 ? cycleMission.finalisation : datePrevue;
       await client.query(
         `UPDATE missions_controle mc
-         SET statut = 'PLANIFIEE', date_limite = $3::date,
+         SET statut = 'PLANIFIEE',
+             date_limite = $3::date,
              updated_by = $2, updated_at = CURRENT_TIMESTAMP
          WHERE id = $1 AND statut = 'EN_ATTENTE'`,
-        [mission.id, userId, dateLimite]
+        [mission.id, userId, trouverCyclePourDate(dateSeule(mission.date_prevue), campagne.date_debut, campagne.date_fin)?.finalisation || null]
       );
       await notifierMissionAssignee(
         client,
@@ -1328,7 +1333,7 @@ const SQL_BILAN_CAMPAGNE = `
     COUNT(DISTINCT mc.abonne_id) FILTER (WHERE mc.statut <> 'ANNULEE')::int AS abonnes_concernes,
     COUNT(DISTINCT mc.compteur_id) FILTER (WHERE mc.statut <> 'ANNULEE')::int AS compteurs_concernes,
     COUNT(*) FILTER (
-      WHERE mc.statut IN ('A_CONTROLER', 'TERMINEE', 'A_REPROGRAMMER')
+      WHERE mc.statut IN ('TERMINEE', 'A_REPROGRAMMER')
         AND mc.date_visite_reelle IS NOT NULL
     )::int AS visites_realisees,
     COUNT(*) FILTER (
@@ -1342,8 +1347,7 @@ const SQL_BILAN_CAMPAGNE = `
         AND r.consommation >= 0
     )::int AS consommations_verifiees,
     COUNT(*) FILTER (WHERE mc.statut = 'A_REPROGRAMMER')::int AS suivis_a_completer,
-    COUNT(*) FILTER (WHERE mc.statut IN ('EN_ATTENTE', 'PLANIFIEE', 'EN_COURS', 'A_CONTROLER'))::int AS missions_restantes,
-    COUNT(*) FILTER (WHERE mc.statut = 'A_CONTROLER')::int AS missions_a_finaliser,
+    COUNT(*) FILTER (WHERE mc.statut IN ('EN_ATTENTE', 'PLANIFIEE', 'EN_COURS'))::int AS missions_restantes,
     COUNT(*) FILTER (WHERE mc.statut = 'TERMINEE')::int AS missions_terminees,
     COUNT(*) FILTER (WHERE mc.statut = 'ANNULEE')::int AS missions_annulees
   FROM missions_controle mc
@@ -1537,9 +1541,9 @@ async function modifierMissionControle(req, res) {
       await client.query('ROLLBACK');
       return erreur(res, 409, 'Le planning est clôturé ou annulé.');
     }
-    if (['A_CONTROLER', 'TERMINEE', 'ANNULEE'].includes(current.statut)) {
+    if (['TERMINEE', 'ANNULEE'].includes(current.statut)) {
       await client.query('ROLLBACK');
-      return erreur(res, 409, 'Une mission en attente de finalisation, terminée ou annulée ne peut plus être modifiée.');
+      return erreur(res, 409, 'Une mission terminée ou annulée ne peut plus être modifiée.');
     }
     if (String(current.statut_abonne || '').trim().toLowerCase() !== 'actif') {
       await client.query('ROLLBACK');
@@ -1551,9 +1555,7 @@ async function modifierMissionControle(req, res) {
     const agentOuDateModifie = String(current.agent_id || '') !== String(agentId || '')
       || dateSeule(current.date_prevue) !== String(datePrevue || '')
       || (current.statut === 'A_REPROGRAMMER' && newStatus === 'PLANIFIEE');
-    const suiviPeriodique = req.body?.suivi_periodique === undefined
-      ? Boolean(current.suivi_periodique)
-      : req.body.suivi_periodique === true;
+    const suiviPeriodique = false; // pas de répétition automatique du même compteur : nouvelle tournée = nouveaux abonnés
     const observations = req.body?.observations === undefined
       ? (current.observations || '')
       : (typeof req.body.observations === 'string' ? req.body.observations.trim() : '');
@@ -1566,16 +1568,16 @@ async function modifierMissionControle(req, res) {
       return erreur(res, 400, 'Identifiant Agent invalide.');
     }
     const joursControle = bornesJoursControle(current.date_debut, current.date_fin);
-    if (datePrevue && (
-      !joursControle.valides ||
-      !estJourTerrain(datePrevue, current.date_debut, current.date_fin)
-    )) {
+    const cycleMission = datePrevue
+      ? trouverCyclePourDate(datePrevue, current.date_debut, current.date_fin)
+      : null;
+    if (datePrevue && (!joursControle.valides || cycleMission?.jour !== 2)) {
       await client.query('ROLLBACK');
       return erreur(
         res,
         400,
         joursControle.valides
-          ? `La date prévue doit correspondre à un jour de contrôle (du ${dateLisible(joursControle.debut)} au ${dateLisible(joursControle.fin)}).`
+          ? `La date de descente doit correspondre au Jour 2 d’un cycle. Le Jour 3 est réservé à la finalisation.`
           : 'Aucune date de contrôle n’est disponible dans la période du planning.'
       );
     }
@@ -1592,7 +1594,7 @@ async function modifierMissionControle(req, res) {
         `La date prévue doit être aujourd’hui ou ultérieure et correspondre à un jour terrain d’un cycle complet du planning.`
       );
     }
-    if (!STATUTS_MISSION.has(newStatus) || ['TERMINEE', 'A_CONTROLER'].includes(newStatus)) {
+    if (!STATUTS_MISSION.has(newStatus) || newStatus === 'TERMINEE') {
       await client.query('ROLLBACK');
       return erreur(res, 400, 'Statut de mission non autorisé pour cette opération.');
     }
@@ -1610,20 +1612,8 @@ async function modifierMissionControle(req, res) {
     }
     const affectationAAnnoncer = agentOuDateModifie
       || (!current.date_limite && current.statut_campagne === 'PUBLIEE');
-    const cycleDatePrevue = datePrevue
-      ? trouverCyclePourDate(datePrevue, current.date_debut, current.date_fin)
-      : null;
-    if (
-      current.statut_campagne === 'PUBLIEE'
-      && agentOuDateModifie
-      && newStatus !== 'ANNULEE'
-      && cycleDatePrevue?.jour !== 2
-    ) {
-      await client.query('ROLLBACK');
-      return erreur(res, 400, 'Toute nouvelle affectation ou reprogrammation doit être prévue au Jour 2 (descente terrain). Le Jour 3 est réservé au contrôle et à la finalisation.');
-    }
-    const dateLimite = current.statut_campagne === 'PUBLIEE'
-      ? (cycleDatePrevue?.jour === 2 ? cycleDatePrevue.finalisation : datePrevue)
+    const dateLimite = cycleMission?.jour === 2
+      ? cycleMission.finalisation
       : (current.date_limite ? dateSeule(current.date_limite) : null);
     if (current.statut_campagne === 'PUBLIEE' && newStatus !== 'ANNULEE') {
       const today = dateDuJourJirama();
@@ -1722,13 +1712,14 @@ async function getMissionsAgent(req, res) {
          mc.date_prevue::text AS date_prevue,
          mc.date_limite::text AS date_limite,
          mc.date_visite_reelle::text AS date_visite_reelle,
+         mc.date_finalisation_reelle::text AS date_finalisation_reelle,
          mc.suivi_periodique, mc.observations,
          mc.statut, mc.priorite, mc.nouvelle_visite, mc.motif_reprogrammation,
          mc.releve_id, mc.resultat_visite,
          cc.date_debut::text AS date_debut, cc.date_fin::text AS date_fin, cc.statut AS statut_campagne,
          a.numero_abonne, a.nom AS abonne_nom, a.prenom AS abonne_prenom,
          a.statut AS statut_abonne,
-         a.adresse, a.quartier, a.commune, a.latitude, a.longitude,
+         a.adresse, a.quartier, a.fokontany, a.commune, a.latitude, a.longitude,
          c.numero_compteur, c.type AS type_compteur,
          r.date_releve::text AS date_releve_realisee,
          r.type_releve AS type_releve,
@@ -1739,10 +1730,8 @@ async function getMissionsAgent(req, res) {
              AND r.id IS NOT NULL
              AND r.nouvel_index IS NOT NULL
              AND r.nouvel_index >= 0
-             AND (
-               UPPER(COALESCE(r.type_releve, '')) = 'INITIAL'
-               OR (r.consommation IS NOT NULL AND r.consommation >= 0)
-             ),
+             AND r.consommation IS NOT NULL
+             AND r.consommation >= 0,
            FALSE
          ) AS releve_exploitable,
          precedent.date_releve::text AS dernier_releve,
@@ -1770,7 +1759,7 @@ async function getMissionsAgent(req, res) {
        ORDER BY mc.date_prevue NULLS LAST, mc.id`,
       [user.id]
     );
-    return res.json({ status: 'success', data: result.rows });
+    return res.json({ status: 'success', data: result.rows.map((mission) => enrichirStatutsMission(mission)) });
   } catch (error) {
     console.error('Erreur chargement des missions Agent :', error);
     return erreur(res, 500, 'Impossible de charger vos missions attribuées.');
@@ -1783,61 +1772,30 @@ async function getMissionAgent(req, res) {
   try {
     const user = await verifierUtilisateur(pool, idPositif(req.user?.id), 'AGENT');
     if (!user) return erreur(res, 403, 'Accès réservé à un Agent actif.');
-    const anomaliesTableResult = await pool.query(
-      `SELECT EXISTS (
-         SELECT 1 FROM information_schema.tables
-         WHERE table_schema = current_schema() AND table_name = 'anomalies'
-       ) AS disponible`
-    );
-    const anomalieFields = anomaliesTableResult.rows[0]?.disponible
-      ? `anomalie.type_anomalie AS anomalie_type,
-         anomalie.statut AS anomalie_statut,
-         anomalie.commentaire AS anomalie_commentaire,
-         anomalie.valeur_detectee AS anomalie_valeur_detectee,
-         anomalie.valeur_reference AS anomalie_valeur_reference,
-         anomalie.date_detection::text AS anomalie_date_detection`
-      : `NULL::varchar AS anomalie_type, NULL::varchar AS anomalie_statut,
-         NULL::text AS anomalie_commentaire, NULL::numeric AS anomalie_valeur_detectee,
-         NULL::numeric AS anomalie_valeur_reference, NULL::text AS anomalie_date_detection`;
-    const anomaliesDisponibles = Boolean(anomaliesTableResult.rows[0]?.disponible);
-    const anomalieJoin = anomaliesTableResult.rows[0]?.disponible
-      ? `LEFT JOIN LATERAL (
-           SELECT an.type_anomalie, an.statut, an.commentaire,
-             an.valeur_detectee, an.valeur_reference, an.date_detection
-           FROM anomalies an
-           WHERE an.releve_id = r.id
-           ORDER BY an.date_detection DESC, an.id DESC
-           LIMIT 1
-         ) anomalie ON TRUE`
-      : '';
     const result = await pool.query(
       `SELECT mc.id, mc.campagne_id, mc.abonne_id, mc.compteur_id, mc.agent_id,
          mc.date_prevue::text AS date_prevue,
          mc.date_limite::text AS date_limite,
          mc.date_visite_reelle::text AS date_visite_reelle,
+         mc.date_finalisation_reelle::text AS date_finalisation_reelle,
          mc.suivi_periodique, mc.observations, mc.statut, mc.priorite, mc.motif_reprogrammation,
          mc.releve_id, mc.resultat_visite,
          cc.date_debut::text AS date_debut, cc.date_fin::text AS date_fin, cc.statut AS statut_campagne,
          a.numero_abonne, a.nom AS abonne_nom, a.prenom AS abonne_prenom,
          a.statut AS statut_abonne,
-         a.adresse, a.quartier, a.commune, a.latitude, a.longitude,
+         a.adresse, a.quartier, a.fokontany, a.commune, a.latitude, a.longitude,
          c.numero_compteur, c.type AS type_compteur,
          r.date_releve::text AS date_releve_realisee,
          r.type_releve AS type_releve,
          r.nouvel_index AS index_releve,
          r.consommation AS consommation_releve,
-         r.observation AS observation_releve,
-         ${anomalieFields},
-         ${anomaliesDisponibles ? 'TRUE' : 'FALSE'} AS anomalies_table_disponible,
          COALESCE(
            c.abonne_id = mc.abonne_id
              AND r.id IS NOT NULL
              AND r.nouvel_index IS NOT NULL
              AND r.nouvel_index >= 0
-             AND (
-               UPPER(COALESCE(r.type_releve, '')) = 'INITIAL'
-               OR (r.consommation IS NOT NULL AND r.consommation >= 0)
-             ),
+             AND r.consommation IS NOT NULL
+             AND r.consommation >= 0,
            FALSE
          ) AS releve_exploitable,
          precedent.date_releve::text AS dernier_releve,
@@ -1847,7 +1805,6 @@ async function getMissionAgent(req, res) {
        INNER JOIN abonnes a ON a.id = mc.abonne_id
        INNER JOIN compteurs c ON c.id = mc.compteur_id
        LEFT JOIN releves r ON r.id = mc.releve_id AND r.compteur_id = mc.compteur_id
-       ${anomalieJoin}
        LEFT JOIN LATERAL (
          /* Le premier relevé d’un compteur (INITIAL, sans consommation) sert
             de référence aux relevés suivants : il ne doit pas être ignoré
@@ -1866,61 +1823,114 @@ async function getMissionAgent(req, res) {
       [missionId, user.id]
     );
     if (!result.rowCount) return erreur(res, 404, 'Mission introuvable dans vos contrôles attribués.');
-    return res.json({ status: 'success', data: result.rows[0] });
+    return res.json({ status: 'success', data: enrichirStatutsMission(result.rows[0]) });
   } catch (error) {
     console.error('Erreur lecture de mission Agent :', error);
     return erreur(res, 500, 'Impossible de charger cette mission.');
   }
 }
 
-async function creerMissionPeriodiqueSuivanteApresFinalisation(client, mission) {
-  if (!mission?.suivi_periodique || !mission.responsable_id || !mission.campagne_id) return null;
-  const debut = dateSeule(mission.date_debut);
-  const fin = dateSeule(mission.date_fin);
-  const cycleActuel = trouverCyclePourDate(mission.date_prevue, debut, fin);
-  if (!cycleActuel || ![2, 3].includes(cycleActuel.jour)) return { created: false, outsideCampaign: true };
-  const prochainCycle = construireCycles(debut, fin).find((cycle) => cycle.preparation > cycleActuel.finalisation);
-  const datePrevue = prochainCycle?.descente || null;
-  if (!datePrevue || datePrevue > fin) return { created: false, outsideCampaign: true };
+async function finaliserMissionAgent(req, res) {
+  const missionId = idPositif(req.params.id);
+  const userId = idPositif(req.user?.id);
+  if (!missionId || !userId) return erreur(res, 400, 'Identifiant de mission invalide.');
 
-  await client.query('SELECT id FROM compteurs WHERE id = $1 FOR UPDATE', [mission.compteur_id]);
-  const existing = await client.query(
-    `SELECT id FROM missions_controle
-     WHERE mission_parent_id = $1
-        OR (compteur_id = $2 AND date_prevue = $3 AND statut <> 'ANNULEE')
-     LIMIT 1 FOR UPDATE`,
-    [mission.id, mission.compteur_id, datePrevue]
-  );
-  if (existing.rowCount) return { created: false, existing: true };
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const agent = await verifierUtilisateur(client, userId, 'AGENT');
+    if (!agent) {
+      await client.query('ROLLBACK');
+      return erreur(res, 403, 'Accès réservé à un Agent actif.');
+    }
 
-  const agentResult = await client.query(
-    `SELECT id FROM users WHERE id = $1
-       AND UPPER(TRIM(role)) = 'AGENT'
-       AND LOWER(TRIM(statut)) = 'actif'`,
-    [mission.agent_id]
-  );
-  if (!agentResult.rowCount) return { created: false, agentUnavailable: true };
+    const found = await client.query(
+      `SELECT mc.id, mc.statut, mc.date_prevue::text AS date_prevue,
+         mc.date_limite::text AS date_limite,
+         mc.date_visite_reelle::text AS date_visite_reelle,
+         mc.date_finalisation_reelle::text AS date_finalisation_reelle,
+         mc.releve_id, mc.resultat_visite, mc.motif_reprogrammation,
+         cc.statut AS statut_campagne
+       FROM missions_controle mc
+       INNER JOIN campagnes_controle cc ON cc.id = mc.campagne_id
+       WHERE mc.id = $1 AND mc.agent_id = $2 AND cc.statut = 'PUBLIEE'
+       FOR UPDATE OF mc`,
+      [missionId, userId]
+    );
+    const mission = found.rows[0];
+    if (!mission) {
+      await client.query('ROLLBACK');
+      return erreur(res, 404, 'Mission introuvable dans vos contrôles attribués.');
+    }
+    if (mission.date_finalisation_reelle) {
+      await client.query('COMMIT');
+      return res.json({
+        status: 'success',
+        message: 'La finalisation de cette mission est déjà confirmée.',
+        data: { date_finalisation_reelle: mission.date_finalisation_reelle, statut: mission.statut },
+      });
+    }
+    if (!mission.date_limite) {
+      await client.query('ROLLBACK');
+      return erreur(res, 409, 'La date de finalisation du Jour 3 n’est pas définie dans ce planning. Contactez le Responsable.');
+    }
+    if (dateDuJourJirama() < dateSeule(mission.date_limite)) {
+      await client.query('ROLLBACK');
+      return erreur(res, 409, `La finalisation est prévue le ${dateLisible(mission.date_limite)}. Elle ne peut pas être confirmée avant cette date.`);
+    }
+    const statutActuel = String(mission.statut || '').toUpperCase();
+    const visiteEnregistree = Boolean(mission.date_visite_reelle)
+      && (Boolean(mission.releve_id) || statutActuel === 'A_REPROGRAMMER'
+        || (statutActuel === 'TERMINEE' && Boolean(mission.resultat_visite)));
+    if (!visiteEnregistree) {
+      await client.query('ROLLBACK');
+      return erreur(res, 409, 'Enregistrez d’abord le résultat du Jour 2 (relevé ou visite sans relevé avec motif) avant de finaliser.');
+    }
 
-  const campaignResult = await client.query(
-    `SELECT id, statut FROM campagnes_controle WHERE id = $1 FOR UPDATE`,
-    [mission.campagne_id]
-  );
-  if (campaignResult.rows[0]?.statut !== 'PUBLIEE') return { created: false, campaignClosed: true };
+    const nouveauStatut = statutActuel === 'A_REPROGRAMMER' ? 'A_REPROGRAMMER' : 'TERMINEE';
+    const updated = await client.query(
+      `UPDATE missions_controle
+       SET date_finalisation_reelle = $1::date,
+           statut = $2::varchar,
+           updated_by = $3,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4
+       RETURNING date_finalisation_reelle::text AS date_finalisation_reelle, statut`,
+      [dateDuJourJirama(), nouveauStatut, userId, missionId]
+    );
 
-  const created = await client.query(
-    `INSERT INTO missions_controle
-       (campagne_id, abonne_id, compteur_id, agent_id, date_prevue, date_limite,
-        statut, nouvelle_visite, suivi_periodique, mission_parent_id, created_by, updated_by)
-     VALUES ($1, $2, $3, $4, $5, $6, 'PLANIFIEE', true, true, $7, $8, $8)
-     RETURNING id`,
-    [mission.campagne_id, mission.abonne_id, mission.compteur_id, mission.agent_id,
-      datePrevue, prochainCycle.finalisation, mission.id, mission.responsable_id]
-  );
-  const nextId = created.rows[0]?.id;
-  if (nextId) {
-    await notifierMissionAssignee(client, nextId, `mission:v2:${nextId}:periodique:${mission.id}:${mission.agent_id}`);
+    if (nouveauStatut === 'TERMINEE') {
+      await notifierMissionRealisee(client, missionId, { releveId: mission.releve_id });
+    }
+
+    await client.query('COMMIT');
+    await logAudit({
+      actorId: userId,
+      actorRole: 'AGENT',
+      action: 'MISSION_CONTROLE_FINALISEE',
+      resourceType: 'mission_controle',
+      resourceId: missionId,
+      details: {
+        date_visite_reelle: mission.date_visite_reelle,
+        date_finalisation_reelle: updated.rows[0]?.date_finalisation_reelle,
+        statut: nouveauStatut,
+        releve_id: mission.releve_id || null,
+      },
+    });
+    return res.json({
+      status: 'success',
+      message: nouveauStatut === 'A_REPROGRAMMER'
+        ? 'La vérification est finalisée. Le dossier reste à reprogrammer par le Responsable.'
+        : 'Le contrôle du Jour 3 est finalisé.',
+      data: updated.rows[0],
+    });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Erreur finalisation de mission Agent :', error);
+    return erreur(res, 500, 'Impossible de finaliser cette mission. Vérifiez que la migration Jour 3 est appliquée.');
+  } finally {
+    client.release();
   }
-  return { created: Boolean(nextId), missionId: nextId || null };
 }
 
 async function modifierStatutMissionAgent(req, res) {
@@ -1933,7 +1943,7 @@ async function modifierStatutMissionAgent(req, res) {
     ? null
     : String(req.body.resultat_visite).toUpperCase();
   const resultatVisite = RESULTATS_VISITE.has(resultatDemande) ? resultatDemande : 'AUTRE';
-  if (!missionId || !userId || !['EN_COURS', 'A_REPROGRAMMER', 'TERMINEE'].includes(statut)) {
+  if (!missionId || !userId || !['EN_COURS', 'A_REPROGRAMMER'].includes(statut)) {
     return erreur(res, 400, 'Statut de mission invalide.');
   }
   if (statut === 'A_REPROGRAMMER' && motif.length < 3) {
@@ -1954,10 +1964,10 @@ async function modifierStatutMissionAgent(req, res) {
       return erreur(res, 403, 'Accès réservé à un Agent actif.');
     }
     const result = await client.query(
-      `SELECT mc.id, mc.statut, mc.campagne_id, mc.abonne_id, mc.compteur_id,
-         mc.date_prevue, mc.date_visite_reelle, mc.observations, mc.suivi_periodique,
-         mc.releve_id, cc.date_debut::text AS date_debut, cc.date_fin::text AS date_fin,
-         cc.created_by AS responsable_id, cc.created_by, u.email AS responsable_email, a.statut AS statut_abonne,
+      `SELECT mc.id, mc.statut, mc.campagne_id, mc.abonne_id,
+         mc.date_prevue::text AS date_prevue, mc.date_visite_reelle::text AS date_visite_reelle,
+         mc.releve_id, mc.observations, cc.date_debut::text AS date_debut, cc.date_fin::text AS date_fin,
+         cc.created_by, u.email AS responsable_email, a.statut AS statut_abonne,
          a.numero_abonne, a.nom AS abonne_nom, a.prenom AS abonne_prenom,
          a.quartier, a.commune, a.adresse,
          c.numero_compteur, c.type AS type_compteur
@@ -1979,68 +1989,18 @@ async function modifierStatutMissionAgent(req, res) {
       await client.query('ROLLBACK');
       return erreur(res, 409, 'Cette mission ne peut plus être modifiée car l’abonné n’est plus actif.');
     }
-    if (statut === 'EN_COURS') {
-      const cycleDemarrage = trouverCyclePourDate(mission.date_prevue, mission.date_debut, mission.date_fin);
-      const datePrevue = dateSeule(mission.date_prevue);
-      if (!cycleDemarrage || ![2, 3].includes(cycleDemarrage.jour) || datePrevue !== dateDuJourJirama()) {
-        await client.query('ROLLBACK');
-        return erreur(res, 409, 'Le démarrage d’une visite physique est autorisé uniquement à la date prévue. Le Jour 3 des nouvelles missions est réservé au contrôle et à la finalisation. Contactez le Responsable pour une reprogrammation.');
-      }
+    const cycleMission = trouverCyclePourDate(dateSeule(mission.date_prevue), mission.date_debut, mission.date_fin);
+    if (cycleMission?.jour !== 2) {
+      await client.query('ROLLBACK');
+      return erreur(res, 409, 'Cette mission ne correspond pas à une date de descente Jour 2 valide.');
     }
-    if (statut === 'A_REPROGRAMMER') {
-      const cycleVisite = trouverCyclePourDate(mission.date_prevue, mission.date_debut, mission.date_fin);
-      const datePrevue = dateSeule(mission.date_prevue);
-      const dateSaisie = dateSeule(dateVisiteDemandee);
-      const dateSyncAutorisee = cycleVisite?.jour === 2 && dateDuJourJirama() === cycleVisite.finalisation;
-      if (!cycleVisite || ![2, 3].includes(cycleVisite.jour) || dateSaisie !== datePrevue
-        || (dateDuJourJirama() !== datePrevue && !dateSyncAutorisee)) {
-        await client.query('ROLLBACK');
-        return erreur(res, 409, 'Le résultat d’une visite doit correspondre à la date terrain prévue. Une transmission différée est acceptée jusqu’au Jour 3 pour une visite réalisée au Jour 2.');
-      }
+    if (statut === 'EN_COURS' && dateSeule(mission.date_prevue) > dateDuJourJirama()) {
+      await client.query('ROLLBACK');
+      return erreur(res, 409, `La descente est prévue le ${dateLisible(mission.date_prevue)}. Elle ne peut pas être démarrée avant cette date.`);
     }
-    if (statut === 'TERMINEE') {
-      if (mission.statut !== 'A_CONTROLER' || !mission.releve_id) {
-        await client.query('ROLLBACK');
-        return erreur(res, 409, 'La mission ne peut être finalisée que si un relevé a été transmis et attend le contrôle du Jour 3.');
-      }
-      const cycle = trouverCyclePourDate(mission.date_prevue, mission.date_debut, mission.date_fin);
-      if (!cycle || cycle.jour !== 2 || cycle.finalisation !== dateDuJourJirama()) {
-        await client.query('ROLLBACK');
-        return erreur(res, 409, 'La finalisation est autorisée uniquement à la date prévue du Jour 3 du cycle.');
-      }
-      const readingCheck = await client.query(
-        `SELECT r.id, r.type_releve, r.nouvel_index, r.consommation, r.date_releve::text AS date_releve
-         FROM releves r
-         WHERE r.id = $1 AND r.compteur_id = $2
-           AND r.nouvel_index IS NOT NULL AND r.nouvel_index >= 0
-         LIMIT 1`,
-        [mission.releve_id, mission.compteur_id]
-      );
-      const reading = readingCheck.rows[0];
-      if (!reading || (String(reading.type_releve || '').toUpperCase() !== 'INITIAL'
-        && (reading.consommation === null || Number(reading.consommation) < 0))) {
-        await client.query('ROLLBACK');
-        return erreur(res, 409, 'Le relevé associé est absent ou incohérent. La mission reste en attente de vérification par le Responsable.');
-      }
-      const finalized = await client.query(
-        `UPDATE missions_controle
-         SET statut = 'TERMINEE', updated_by = $1, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $2 AND statut = 'A_CONTROLER'
-         RETURNING releve_id, date_visite_reelle::text AS date_visite_reelle`,
-        [userId, missionId]
-      );
-      await notifierMissionRealisee(client, missionId, { releveId: finalized.rows[0].releve_id });
-      await creerMissionPeriodiqueSuivanteApresFinalisation(client, {
-        ...mission,
-        date_visite_reelle: finalized.rows[0].date_visite_reelle || dateDuJourJirama(),
-      });
-      await client.query('COMMIT');
-      await logAudit({ actorId: userId, actorRole: 'AGENT', action: 'MISSION_CONTROLE_FINALISEE_JOUR3', resourceType: 'mission_controle', resourceId: missionId, details: { releve_id: mission.releve_id } });
-      return res.json({
-        status: 'success',
-        message: 'Contrôle du Jour 3 confirmé par le serveur. La mission est maintenant terminée.',
-        data: { mission_id: missionId, statut: 'TERMINEE', releve_id: mission.releve_id },
-      });
+    if (statut === 'A_REPROGRAMMER' && (mission.releve_id || mission.date_visite_reelle)) {
+      await client.query('ROLLBACK');
+      return erreur(res, 409, 'Un résultat de visite est déjà enregistré pour cette mission. Il ne peut pas être remplacé par une visite sans relevé.');
     }
     if (!['PLANIFIEE', 'EN_COURS'].includes(mission.statut)) {
       await client.query('ROLLBACK');
@@ -2107,7 +2067,7 @@ async function modifierStatutMissionAgent(req, res) {
       enregistrée.
 ========================================================= */
 
-/* 1 = préparation Web, 2 = descente terrain, 3 = contrôle/finalisation. */
+/* 1 = préparation, 2 = descente terrain, 3 = vérification/finalisation des mêmes dossiers. */
 function jourDuCycle(dateValue, debutValue, finValue) {
   return determinerJourDuCycle(dateValue, debutValue, finValue);
 }
@@ -2117,6 +2077,8 @@ async function notifierBriefingsJourControles() {
   const result = await pool.query(
     `SELECT agent.id AS agent_id, agent.email, agent.nom, agent.prenom,
        agent.identifiant, mc.date_prevue::text AS date_prevue,
+       mc.date_limite::text AS date_limite,
+       echeance.jour,
        cc.date_debut::text AS date_debut,
        cc.date_fin::text AS date_fin,
        COUNT(*)::int AS nombre_missions,
@@ -2126,79 +2088,57 @@ async function notifierBriefingsJourControles() {
      INNER JOIN campagnes_controle cc ON cc.id = mc.campagne_id AND cc.statut = 'PUBLIEE'
      INNER JOIN abonnes a ON a.id = mc.abonne_id
      INNER JOIN users agent ON agent.id = mc.agent_id
-     WHERE mc.date_prevue = $1::date
-       AND mc.statut IN ('PLANIFIEE', 'EN_COURS')
+     CROSS JOIN LATERAL (
+       SELECT 2::int AS jour WHERE mc.date_prevue = $1::date
+       UNION ALL
+       SELECT 3::int AS jour
+       WHERE mc.date_limite = $1::date
+         AND mc.date_visite_reelle IS NOT NULL
+         AND mc.date_finalisation_reelle IS NULL
+     ) echeance
+     WHERE mc.statut IN ('PLANIFIEE', 'EN_COURS', 'A_REPROGRAMMER')
        AND LOWER(TRIM(a.statut)) = 'actif'
        AND UPPER(TRIM(agent.role)) = 'AGENT'
        AND LOWER(TRIM(agent.statut)) = 'actif'
        AND COALESCE(TRIM(agent.email), '') <> ''
+       AND (echeance.jour <> 2 OR mc.date_visite_reelle IS NULL)
      GROUP BY agent.id, agent.email, agent.nom, agent.prenom, agent.identifiant,
-       mc.date_prevue, cc.date_debut, cc.date_fin
-     ORDER BY agent.id`,
+       mc.date_prevue, mc.date_limite, echeance.jour, cc.date_debut, cc.date_fin
+     ORDER BY agent.id, echeance.jour`,
     [today]
   );
 
   let crees = 0;
   for (const ligne of result.rows) {
     const cycle = trouverCyclePourDate(ligne.date_prevue, ligne.date_debut, ligne.date_fin);
-    if (cycle?.jour !== 2) continue;
+    if (!cycle || cycle.jour !== 2) continue;
     const quartiers = (ligne.quartiers || []).filter(Boolean);
     const quartiersTexte = quartiers.length ? quartiers.join(', ') : 'quartier non renseigné';
+    const jour = Number(ligne.jour);
+    const nombre = Number(ligne.nombre_missions || 0);
+    const enCours = Number(ligne.missions_en_cours || 0);
     const agentNom = `${ligne.prenom || ''} ${ligne.nom || ''}`.trim()
       || ligne.identifiant
       || `Agent #${ligne.agent_id}`;
-    const nombre = Number(ligne.nombre_missions || 0);
-    const enCours = Number(ligne.missions_en_cours || 0);
-    const message = [
-      `Jour 2 — descente terrain du ${dateLisible(cycle.descente)} : l’Agent ${agentNom} effectue les visites des abonnés qui lui ont été affectés dans le quartier ${quartiersTexte}.`,
-      `${nombre} mission${nombre > 1 ? 's sont prévues' : ' est prévue'}${enCours > 0 ? ` (${enCours} déjà démarrée${enCours > 1 ? 's' : ''})` : ''}.`,
-      `Jour 1 : préparation Web le ${dateLisible(cycle.preparation)}. Jour 3 : contrôle et finalisation le ${dateLisible(cycle.finalisation)}.`,
-      'Saisissez uniquement les nouveaux index lus physiquement. Le relevé sera à contrôler au Jour 3 : /dashboard/agent/missions',
-    ].join(' ');
+    const sujet = jour === 2
+      ? 'Rappel de contrôle — Jour 2, descente terrain'
+      : 'Rappel de contrôle — Jour 3, finalisation';
+    const message = jour === 2
+      ? [
+          `Rappel de contrôle du ${dateLisible(cycle.descente)} : l’Agent ${agentNom} doit effectuer les visites terrain des abonnés qui lui ont été affectés dans le quartier ${quartiersTexte}.`,
+          `${nombre} mission${nombre > 1 ? 's sont prévues' : ' est prévue'} au Jour 2${enCours > 0 ? ` (${enCours} déjà démarrée${enCours > 1 ? 's' : ''})` : ''}.`,
+          `Les mêmes dossiers devront être vérifiés et finalisés le Jour 3, le ${dateLisible(cycle.finalisation)}.`,
+        ].join(' ')
+      : [
+          `La finalisation des contrôles du Jour 2 est prévue aujourd’hui, le ${dateLisible(cycle.finalisation)}. L’Agent ${agentNom} doit vérifier les résultats déjà collectés et finaliser les dossiers des abonnés du quartier ${quartiersTexte}.`,
+          `${nombre} dossier${nombre > 1 ? 's sont' : ' est'} concerné${nombre > 1 ? 's' : ''}. La finalisation ne constitue pas une nouvelle lecture de compteur.`,
+        ].join(' ');
     const envoye = await creerNotification(
       pool,
       ligne.email,
-      'Rappel de contrôle — Jour 2, descente terrain',
+      sujet,
       message,
-      `mission:v2:briefing:j2:${ligne.date_prevue}:${ligne.agent_id}`
-    );
-    if (envoye) crees += 1;
-  }
-
-  /* Jour 3 : briefing uniquement pour les relevés réellement enregistrés
-     et dont la finalisation attend encore l'Agent. */
-  const pendingResult = await pool.query(
-    `SELECT mc.id, mc.agent_id, mc.date_prevue::text AS date_prevue,
-       cc.date_debut::text AS date_debut, cc.date_fin::text AS date_fin,
-       a.quartier, agent.email, agent.nom, agent.prenom, agent.identifiant
-     FROM missions_controle mc
-     INNER JOIN campagnes_controle cc ON cc.id = mc.campagne_id AND cc.statut = 'PUBLIEE'
-     INNER JOIN abonnes a ON a.id = mc.abonne_id AND LOWER(TRIM(a.statut)) = 'actif'
-     INNER JOIN users agent ON agent.id = mc.agent_id
-       AND UPPER(TRIM(agent.role)) = 'AGENT' AND LOWER(TRIM(agent.statut)) = 'actif'
-     WHERE mc.statut = 'A_CONTROLER' AND mc.releve_id IS NOT NULL
-       AND agent.email IS NOT NULL AND TRIM(agent.email) <> ''
-     ORDER BY mc.agent_id, mc.id`
-  );
-  const parAgent = new Map();
-  for (const mission of pendingResult.rows) {
-    const cycle = trouverCyclePourDate(mission.date_prevue, mission.date_debut, mission.date_fin);
-    if (cycle?.jour !== 2 || cycle.finalisation !== today) continue;
-    const bucket = parAgent.get(mission.agent_id) || { email: mission.email, nom: `${mission.prenom || ''} ${mission.nom || ''}`.trim() || mission.identifiant || `Agent #${mission.agent_id}`, missions: [], quartiers: new Set(), datePrevue: mission.date_prevue };
-    bucket.missions.push(mission.id);
-    if (mission.quartier) bucket.quartiers.add(mission.quartier);
-    parAgent.set(mission.agent_id, bucket);
-  }
-  for (const [agentId, bucket] of parAgent.entries()) {
-    const nombre = bucket.missions.length;
-    const quartiers = [...bucket.quartiers].join(', ') || 'quartier non renseigné';
-    const message = `Jour 3 — contrôle et finalisation : ${nombre} relevé${nombre > 1 ? 's attendent' : ' attend'} votre vérification pour les compteurs du secteur ${quartiers}. Vérifiez les index transmis, les observations et les données manquantes, puis finalisez chaque mission dans l’application. La mission ne sera terminée qu’après confirmation du backend.`;
-    const envoye = await creerNotification(
-      pool,
-      bucket.email,
-      'Rappel de contrôle — Jour 3, finalisation des relevés',
-      message,
-      `mission:v2:briefing:j3:${today}:${agentId}`
+      `mission:v3:briefing:j${jour}:${today}:${ligne.agent_id}`
     );
     if (envoye) crees += 1;
   }
@@ -2321,18 +2261,48 @@ async function enregistrerLocalisationAbonneControle(req, res) {
   }
 }
 
+/* Colonne additive du Jour 3 (migration sql/016_missions_finalisation_jour3.sql).
+   Elle est créée ici, une seule fois, pour que l'application fonctionne même
+   si la migration n'a pas été exécutée manuellement sur la base : sans elle,
+   toutes les requêtes qui lisent mc.date_finalisation_reelle échouent (42703). */
+let missionsFinalisationSchemaPromise = null;
+
+function ensureMissionsFinalisationSchema() {
+  if (!missionsFinalisationSchemaPromise) {
+    missionsFinalisationSchemaPromise = (async () => {
+      await pool.query(
+        `ALTER TABLE missions_controle
+           ADD COLUMN IF NOT EXISTS date_finalisation_reelle date`
+      );
+      await pool.query(
+        `CREATE INDEX IF NOT EXISTS idx_missions_agent_echeance_finalisation
+           ON missions_controle (agent_id, date_limite, date_finalisation_reelle)
+           WHERE statut <> 'ANNULEE'`
+      );
+    })().catch((error) => {
+      missionsFinalisationSchemaPromise = null;
+      throw error;
+    });
+  }
+  return missionsFinalisationSchemaPromise;
+}
+
 function programmerRappelsControles() {
   let enCours = false;
   const verifier = async () => {
     if (enCours) return;
     enCours = true;
     try {
+      await ensureMissionsFinalisationSchema();
       const briefings = await notifierBriefingsJourControles();
       if (briefings > 0) console.log(`${briefings} briefing(s) de journée de contrôle créé(s).`);
       const retards = await notifierMissionsControlesDuJour();
-      if (retards > 0) console.log(`${retards} alerte(s) de mission non réalisée créée(s).`);
+      if (retards > 0) console.log(`${retards} alerte(s) de descente Jour 2 non réalisée créée(s).`);
+      const finalisations = await notifierFinalisationsEnRetard(pool);
+      if (finalisations > 0) console.log(`${finalisations} alerte(s) de finalisation Jour 3 créée(s).`);
     } catch (error) {
-      console.error('Rappels de contrôles indisponibles :', error.message || error);
+      const code = error.code ? ` (${error.code})` : '';
+      console.error('Rappels de contrôles indisponibles :', `${error.message || error}${code}`);
     } finally {
       enCours = false;
     }
@@ -2358,9 +2328,11 @@ module.exports = {
   getMissionsAgent,
   getMissionAgent,
   modifierStatutMissionAgent,
+  finaliserMissionAgent,
   enregistrerLocalisationAbonneControle,
   notifierMissionsControlesDuJour,
   notifierBriefingsJourControles,
+  ensureMissionsFinalisationSchema,
   jourDuCycle,
   programmerRappelsControles,
   creerNotification,

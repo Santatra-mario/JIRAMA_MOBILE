@@ -479,7 +479,7 @@ function PanneauDetail({ item, onClose, onCopier }) {
                   Adresse
                 </dt>
                 <dd className="mt-1 break-words font-semibold text-jr-texte">
-                  {item.adresse || 'Adresse non renseignée'}
+                  {item.adresse_complete || 'Adresse non renseignée'}
                 </dd>
               </div>
             </dl>
@@ -681,6 +681,7 @@ function Contenu() {
             item.nom,
             item.prenom,
             item.telephone,
+            item.adresse_complete,
             item.adresse,
           ]
             .filter(Boolean)
@@ -1154,10 +1155,10 @@ function Contenu() {
 
                         <td className="max-w-[16rem] px-5 py-3">
                           <p
-                            title={item.adresse || undefined}
+                            title={item.adresse_complete || undefined}
                             className="truncate text-sm text-jr-doux"
                           >
-                            {item.adresse || 'Adresse non renseignée'}
+                            {item.adresse_complete || 'Adresse non renseignée'}
                           </p>
                         </td>
 
@@ -1236,7 +1237,7 @@ function Contenu() {
                         className="mt-0.5 shrink-0 text-jr-faible"
                       />
                       <span className="min-w-0 break-words">
-                        {item.adresse || 'Adresse non renseignée'}
+                        {item.adresse_complete || 'Adresse non renseignée'}
                       </span>
                     </p>
                   </div>

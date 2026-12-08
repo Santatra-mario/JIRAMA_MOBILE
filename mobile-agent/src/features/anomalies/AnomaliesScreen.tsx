@@ -67,7 +67,7 @@ useEffect(() => {
       <FilterRow value={niveau} onChange={setNiveau} items={[{ value: '', label: 'Tous niveaux' }, { value: 'ATTENTION', label: 'Attention' }, { value: 'SUSPECTE', label: 'Suspecte' }, { value: 'CRITIQUE', label: 'Critique' }]} />
       <FilterRow value={statut} onChange={setStatut} items={[{ value: '', label: 'Tous statuts' }, { value: 'NOUVELLE', label: 'Nouvelle' }, { value: 'EN_COURS', label: 'En cours' }, { value: 'VERIFIEE', label: 'Vérifiée' }, { value: 'RESOLUE', label: 'Résolue' }]} />
       {visible.length === 0 ? <EmptyBlock title="Aucune anomalie" message="Aucune anomalie ne correspond aux filtres sélectionnés." /> : visible.map((item) => (
-        <DataCard key={item.id} title={item.type_anomalie || 'Écart détecté'} subtitle={`Compteur ${item.numero_compteur || '—'} · Abonné ${item.numero_abonne || '—'}`} badge={item.niveau || item.statut}>
+        <DataCard key={item.id} title={item.type_anomalie || 'Écart détecté'} subtitle={`Compteur ${item.numero_compteur || '—'} · Abonné ${item.numero_abonne || '—'}`} badge={item.niveau || item.statut || undefined}>
           <FieldRow label="Statut" value={item.statut} />
           <FieldRow label="Direction" value={item.direction} />
           <FieldRow label="Valeur observée" value={item.valeur === null || item.valeur === undefined ? '—' : `${item.valeur} ${item.unite || ''}`} />

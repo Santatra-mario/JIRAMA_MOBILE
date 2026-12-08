@@ -227,6 +227,10 @@ function AbonnesPage() {
     commune: '',
     region: '',
     fokontany: '',
+    region_id: '',
+    district_id: '',
+    commune_id: '',
+    fokontany_id: '',
     telephone: '',
   });
   const [telephoneCountry, setTelephoneCountry] = useState(DEFAULT_PHONE_COUNTRY.code);
@@ -331,9 +335,12 @@ function AbonnesPage() {
           abonne.numero_abonne,
           abonne.nom,
           abonne.prenom,
+          abonne.adresse_complete,
           abonne.adresse,
           abonne.quartier,
+          abonne.fokontany,
           abonne.commune,
+          abonne.region,
           abonne.telephone,
         ].some((value) =>
           String(value || '').toLowerCase().includes(query)
@@ -387,6 +394,10 @@ function AbonnesPage() {
       commune: '',
       region: '',
       fokontany: '',
+      region_id: '',
+      district_id: '',
+      commune_id: '',
+      fokontany_id: '',
       telephone: '',
     });
     setTelephoneCountry(DEFAULT_PHONE_COUNTRY.code);
@@ -416,6 +427,10 @@ function AbonnesPage() {
       commune: abonne.commune || '',
       region: abonne.region || '',
       fokontany: abonne.fokontany || '',
+      region_id: abonne.region_id || '',
+      district_id: abonne.district_id || '',
+      commune_id: abonne.commune_id || '',
+      fokontany_id: abonne.fokontany_id || '',
       telephone: abonne.telephone || '',
     });
 
@@ -535,7 +550,7 @@ function AbonnesPage() {
 
     if (!formulaireAbonneValide) {
       setTouched((previous) => ({ ...previous, numero_abonne: true, nom: true, telephone: Boolean(form.telephone) }));
-      setError(numeroAbonneDuplique ? 'Ce numéro d’abonné existe déjà.' : 'Veuillez corriger les champs obligatoires et le numéro de téléphone avant de continuer.');
+      setError(numeroAbonneDuplique ? 'Ce numéro d’abonné existe déjà.' : 'Veuillez corriger les champs obligatoires, le numéro de téléphone et la localisation administrative avant de continuer.');
       return;
     }
 
@@ -562,6 +577,10 @@ function AbonnesPage() {
         commune: form.commune.trim(),
         region: form.region.trim(),
         fokontany: form.fokontany.trim(),
+        region_id: form.region_id || null,
+        district_id: form.district_id || null,
+        commune_id: form.commune_id || null,
+        fokontany_id: form.fokontany_id || null,
         telephone: form.telephone ? validatePhoneNumber(form.telephone, telephoneCountry).normalized : '',
       };
 
@@ -798,8 +817,11 @@ function AbonnesPage() {
     && Number(item.id) !== Number(editingAbonne?.id)
   );
   const telephoneValide = !form.telephone || validatePhoneNumber(form.telephone, telephoneCountry).valid;
+  const localisationValide = Boolean(
+    form.region_id && form.district_id && form.commune_id && form.fokontany_id
+  );
   const formulaireAbonneValide = Boolean(
-    numeroAbonneNettoye.length >= 2 && nomAbonneNettoye.length >= 2 && !numeroAbonneDuplique && telephoneValide
+    numeroAbonneNettoye.length >= 2 && nomAbonneNettoye.length >= 2 && !numeroAbonneDuplique && telephoneValide && localisationValide
   );
 
   const champEtat = (nom, requis) => {
@@ -1087,9 +1109,9 @@ function AbonnesPage() {
                           </p>
                           <p
                             className="mt-0.5 max-w-[20rem] truncate text-xs text-jr-faible"
-                            title={abonne.adresse || undefined}
+                            title={abonne.adresse_complete || undefined}
                           >
-                            {abonne.adresse || 'Pas d’adresse'}
+                            {abonne.adresse_complete || 'Pas d’adresse'}
                           </p>
                         </td>
 
@@ -1147,7 +1169,7 @@ function AbonnesPage() {
                         )}
                       </p>
                       <p className="mt-0.5 text-xs text-jr-faible">
-                        {abonne.adresse || 'Pas d’adresse'}
+                        {abonne.adresse_complete || 'Pas d’adresse'}
                       </p>
                     </div>
 
@@ -1501,7 +1523,7 @@ function AbonnesPage() {
               <div className="sticky bottom-0 -mx-5 border-t border-jr-bordure bg-jr-surface/95 px-5 pb-1 pt-4 backdrop-blur sm:-mx-7 sm:px-7">
                 {!formulaireAbonneValide && (
                   <p className="mb-3 text-xs font-medium text-jr-err" role="status">
-                    Veuillez renseigner un numéro d’abonné et un nom valides, vérifier l’absence de doublon et corriger le téléphone si celui-ci est renseigné.
+                    Veuillez renseigner un numéro d’abonné et un nom valides, vérifier l’absence de doublon, corriger le téléphone si celui-ci est renseigné et sélectionner la région, le district, la commune et le fokontany.
                   </p>
                 )}
                 <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

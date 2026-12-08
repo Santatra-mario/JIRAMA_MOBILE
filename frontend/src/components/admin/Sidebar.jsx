@@ -11,6 +11,7 @@ import {
   ChevronRight,
   GitCompare,
   ShieldCheck,
+  ClipboardList,
   CircleHelp,
 } from 'lucide-react';
 
@@ -30,19 +31,10 @@ function Sidebar({
     { label: 'Tableau de bord', icon: LayoutDashboard, path: '/dashboard/admin' },
     { label: 'Utilisateurs', icon: Users, path: '/dashboard/admin/utilisateurs' },
     { label: 'Abonnés', icon: UserRound, path: '/dashboard/admin/abonnes' },
+    { label: 'Relevés', icon: ClipboardList, path: '/dashboard/admin/releves' },
     { label: 'Anomalies', icon: TriangleAlert, path: '/dashboard/admin/anomalies' },
     { label: 'Comparaison', icon: GitCompare, path: '/dashboard/admin/comparaison' },
   ];
-
-  const nomComplet = user
-    ? `${user.prenom || ''} ${user.nom || ''}`.trim()
-    : 'Administrateur';
-
-  const email = user?.email || 'admin@jirama.mg';
-
-  const initiales = user
-    ? `${user.prenom?.charAt(0) || ''}${user.nom?.charAt(0) || ''}`.toUpperCase()
-    : 'AD';
 
   function handleNavigate(path) {
     if (onNavigate) {
@@ -103,23 +95,7 @@ function Sidebar({
           </button>
         </div>
 
-        {/* Profil */}
-        <div className="shrink-0 border-b border-jr-bordure p-3">
-          <div className="jr-shell-profile flex items-center gap-3 rounded-2xl bg-jr-eau-pale p-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-jr-eau text-sm font-bold text-white">
-              {initiales}
-            </div>
-
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-jr-texte">
-                {nomComplet}
-              </p>
-              <p className="truncate text-xs text-jr-faible">{email}</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Navigation principale : hauteur fixe, sans défilement indépendant */}
+        {/* Navigation principale : le profil est uniquement affiché dans l'en-tête */}
         <nav className="flex min-h-0 flex-1 flex-col overflow-hidden p-2" aria-label="Navigation administrateur">
           <p className="jr-shell-section-label mb-2 px-3 text-[10px] font-bold uppercase tracking-wider text-jr-faible">
             Administration

@@ -1,9 +1,10 @@
 'use strict';
 
 /*
- * Calendrier du cycle de contrôle du projet JIRAMA Antsirabe.
+ * Calendrier des cycles JIRAMA.
  * Un cycle contient trois journées ouvrables distinctes :
- * 1 = préparation Web ; 2 = descente terrain ; 3 = contrôle et finalisation.
+ * 1 = préparation ; 2 = descente terrain ; 3 = contrôle/finalisation des mêmes dossiers.
+ * Le Jour 3 n'est pas une deuxième descente ni une nouvelle lecture automatique.
  * Le dimanche est non ouvrable par défaut. Les jours fériés locaux peuvent
  * être ajoutés dans JIRAMA_JOURS_FERIES (liste YYYY-MM-DD séparée par des virgules).
  * Les dates restent des chaînes ISO pour éviter les décalages de fuseau horaire.
@@ -103,8 +104,9 @@ function jourDuCycle(dateValue, debutValue, finValue, options = {}) {
 }
 
 function estJourTerrain(dateValue, debutValue, finValue, options = {}) {
-  const jour = jourDuCycle(dateValue, debutValue, finValue, options);
-  return jour === 2 || jour === 3;
+  // La lecture réelle du compteur est autorisée uniquement au Jour 2.
+  // Le Jour 3 est réservé à la vérification et à la finalisation du dossier.
+  return jourDuCycle(dateValue, debutValue, finValue, options) === 2;
 }
 
 function periodeCyclesValide(debutValue, finValue, options = {}) {
@@ -114,9 +116,8 @@ function periodeCyclesValide(debutValue, finValue, options = {}) {
 function prochainCycleTerrain(debutValue, finValue, aujourdhuiValue, options = {}) {
   const aujourdhui = dateIso(aujourdhuiValue);
   const cycles = construireCycles(debutValue, finValue, options);
-  return cycles.find((cycle) => cycle.descente >= aujourdhui)
-    || cycles.find((cycle) => cycle.finalisation >= aujourdhui)
-    || null;
+  // Une nouvelle tournée démarre toujours par une descente Jour 2.
+  return cycles.find((cycle) => cycle.descente >= aujourdhui) || null;
 }
 
 module.exports = {

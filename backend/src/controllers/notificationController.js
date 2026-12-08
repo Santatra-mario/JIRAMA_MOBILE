@@ -4,6 +4,7 @@
 // ============================================================
 
 const pool = require('../config/db');
+const { adresseAbonneSql } = require('../utils/adresseAbonneSql');
 
 const {
   synchronizeAnomalies,
@@ -194,7 +195,7 @@ async function getAnomalieDetails(anomalieId) {
       ab.numero_abonne,
       ab.nom AS nom_abonne,
       ab.prenom AS prenom_abonne,
-      ab.adresse AS adresse_abonne
+      ${adresseAbonneSql('ab')} AS adresse_abonne
 
     FROM anomalies a
 

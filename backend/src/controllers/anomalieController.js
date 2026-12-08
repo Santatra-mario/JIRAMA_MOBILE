@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { adresseAbonneSql } = require('../utils/adresseAbonneSql');
 const { logAudit } = require('../utils/auditLogger');
 
 /*
@@ -249,7 +250,7 @@ async function detectAnomalies() {
       a.numero_abonne,
       a.nom AS abonne_nom,
       a.prenom AS abonne_prenom,
-      a.adresse AS abonne_adresse
+      ${adresseAbonneSql('a')} AS abonne_adresse
     FROM historique h
     INNER JOIN compteurs c ON c.id = h.compteur_id
     INNER JOIN abonnes a ON a.id = c.abonne_id
@@ -858,7 +859,7 @@ async function getAnomalies(req, res) {
 
           a.prenom AS abonne_prenom,
 
-          a.adresse AS abonne_adresse,
+          ${adresseAbonneSql('a')} AS abonne_adresse,
 
           ROUND(
             (
@@ -1710,7 +1711,7 @@ async function getAnomalieById(req, res) {
 
           a.prenom AS abonne_prenom,
 
-          a.adresse AS abonne_adresse,
+          ${adresseAbonneSql('a')} AS abonne_adresse,
 
           ROUND(
             (

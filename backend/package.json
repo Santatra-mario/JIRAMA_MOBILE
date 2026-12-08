@@ -5,7 +5,10 @@
   "main": "server.js",
   "scripts": {
     "dev": "nodemon server.js",
-    "start": "node server.js"
+    "start": "node server.js",
+    "migrate:geo": "node scripts/migrateGeo.js",
+    "seed:geo": "node scripts/seedReferentielGeo.js",
+    "test:geo": "node tests/geoApi.test.js"
   },
   "dependencies": {
     "bcrypt": "^5.1.1",

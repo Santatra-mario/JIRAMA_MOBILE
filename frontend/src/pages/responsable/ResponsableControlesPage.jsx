@@ -16,7 +16,6 @@ const STATUS = {
   EN_ATTENTE: { label: 'En attente', color: '#64748b' },
   PLANIFIEE: { label: 'Planifiée', color: '#2563eb' },
   EN_COURS: { label: 'En cours', color: '#d97706' },
-  A_CONTROLER: { label: 'À contrôler / finaliser', color: '#7c3aed' },
   TERMINEE: { label: 'Terminée', color: '#15803d' },
   A_REPROGRAMMER: { label: 'À reprogrammer', color: '#ea580c' },
   ANNULEE: { label: 'Annulée', color: '#dc2626' },
@@ -76,6 +75,7 @@ function finDernierCycleDuMois(debutValue) {
 }
 
 function prochainJourTerrain(cycles, dateMinimum) {
+  /* Une nouvelle tournée commence au Jour 2 ; le Jour 3 n'est jamais une date de descente. */
   return cycles.find((cycle) => cycle.descente >= dateMinimum)?.descente || '';
 }
 
@@ -106,18 +106,32 @@ function cleQuartier(valeur) {
   return normaliserNomQuartier(valeur).toLocaleLowerCase('fr');
 }
 
-/* Quartiers réellement disponibles pour la préparation : abonnés actifs et
+/* Localisation d'affectation : le fokontany réellement enregistré sur la fiche
+   de l'abonné par l'Administrateur. Le quartier reste l'adresse détaillée et
+   ne sert jamais de localisation d'affectation. */
+function fokontanyAbonne(target) {
+  return normaliserNomQuartier(target?.fokontany);
+}
+
+/* Une affectation enregistrée avant la correction ne porte pas de fokontany :
+   son ancienne valeur de quartier est conservée telle quelle, sans jamais être
+   réinterprétée comme un fokontany. */
+function localisationAffectation(ligne) {
+  return normaliserNomQuartier(ligne?.fokontany) || normaliserNomQuartier(ligne?.quartier);
+}
+
+/* Fokontany réellement disponibles pour la préparation : abonnés actifs et
    compteurs actifs renvoyés par l'API, sans aucun ajout artificiel. */
 function construireQuartiersDisponibles(targets) {
   const canoniques = new Map();
   for (const target of targets) {
-    const nom = normaliserNomQuartier(target.quartier);
+    const nom = fokontanyAbonne(target);
     if (!nom) continue;
     const cle = cleQuartier(nom);
     if (!canoniques.has(cle)) canoniques.set(cle, nom);
   }
   const quartiers = [...canoniques.values()].sort((a, b) => a.localeCompare(b, 'fr'));
-  const liste = targets.some((target) => !normaliserNomQuartier(target.quartier))
+  const liste = targets.some((target) => !fokontanyAbonne(target))
     ? [...quartiers, '__none__']
     : quartiers;
   return { quartiers, canoniques, liste };
@@ -152,9 +166,13 @@ function coordonneesValides(mission) {
 }
 
 function missionEnRetard(mission) {
-  const deadline = dateInput(mission.date_limite) || dateInput(mission.date_prevue);
-  return ['PLANIFIEE', 'EN_COURS', 'A_CONTROLER', 'A_REPROGRAMMER'].includes(mission.statut)
-    && Boolean(deadline) && deadline < dateDuJour();
+  const visiteEffectuee = Boolean(mission.date_visite_reelle) || Boolean(mission.releve_id);
+  const deadline = visiteEffectuee
+    ? (dateInput(mission.date_limite) || dateInput(mission.date_prevue))
+    : dateInput(mission.date_prevue);
+  return ['PLANIFIEE', 'EN_COURS', 'A_REPROGRAMMER'].includes(mission.statut)
+    && Boolean(deadline) && deadline < dateDuJour()
+    && !(visiteEffectuee && mission.date_finalisation_reelle);
 }
 
 function etatTransmissionMission(mission) {
@@ -162,9 +180,6 @@ function etatTransmissionMission(mission) {
     if (mission.releve_exploitable) return 'Mission terminée · consommation vérifiée';
     if (mission.type_releve === 'INITIAL') return 'Mission terminée · index initial enregistré';
     return 'Mission terminée · relevé à vérifier';
-  }
-  if (mission.statut === 'A_CONTROLER') {
-    return 'Relevé transmis · contrôle Jour 3 à finaliser';
   }
   if (mission.statut === 'A_REPROGRAMMER') {
     return 'Visite effectuée · résultat transmis · consommation non vérifiée';
@@ -337,7 +352,7 @@ function ControlesResponsable() {
     Boolean(item.date_prevue) &&
     item.date_prevue >= missionDateMin &&
     item.date_prevue <= missionDateMax &&
-    estDateTerrain(item.date_prevue, campaignStart, campaignEnd)
+    jourCycleDe(item.date_prevue) === 2
   ));
   const selectedAssignmentsValid = selectedTargets.every((item) => (
     Boolean(item.agent_id) && agentIdsSelectionnes.includes(String(item.agent_id))
@@ -499,7 +514,7 @@ function ControlesResponsable() {
           quartiers: [],
         });
       }
-      parAgent.get(cle).quartiers.push(ligne.quartier || '');
+      parAgent.get(cle).quartiers.push(localisationAffectation(ligne) || '');
     }
     return [...parAgent.values()]
       .map((agent) => ({ ...agent, quartiers: [...new Set(agent.quartiers)].sort((a, b) => a.localeCompare(b, 'fr')) }))
@@ -514,10 +529,10 @@ function ControlesResponsable() {
   const lignesAffectationsPreparees = useMemo(() => {
     const lignes = Array.isArray(activeCampaign?.affectations) ? activeCampaign.affectations : [];
     return lignes.map((ligne, index) => ({
-      cle: `${ligne.agent_id}:${ligne.quartier || '__none__'}:${index}`,
+      cle: `${ligne.agent_id}:${localisationAffectation(ligne) || '__none__'}:${index}`,
       agentNom: [ligne.agent_prenom, ligne.agent_nom].filter(Boolean).join(' ') || `Agent #${ligne.agent_id}`,
       identifiant: ligne.agent_identifiant || '',
-      quartier: ligne.quartier || 'Quartier non renseigné',
+      quartier: localisationAffectation(ligne) || 'Fokontany non renseigné',
     })).sort((a, b) => (
       a.agentNom.localeCompare(b.agentNom, 'fr') || a.quartier.localeCompare(b.quartier, 'fr')
     ));
@@ -592,10 +607,10 @@ function ControlesResponsable() {
   const targetRows = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return targets.filter((target) => {
-      const matchesSearch = !needle || [target.abonne_nom, target.abonne_prenom, target.numero_abonne, target.numero_compteur, target.adresse, target.quartier]
+      const matchesSearch = !needle || [target.abonne_nom, target.abonne_prenom, target.numero_abonne, target.numero_compteur, target.adresse, target.quartier, target.fokontany]
         .some((value) => String(value || '').toLowerCase().includes(needle));
       const matchesQuarter = !quartiersSelectionnes.length || quartiersSelectionnes.some((quarter) => (
-        quarter === '__none__' ? !target.quartier : target.quartier === quarter
+        quarter === '__none__' ? !fokontanyAbonne(target) : fokontanyAbonne(target) === quarter
       ));
       return matchesSearch && matchesQuarter;
     });
@@ -606,8 +621,8 @@ function ControlesResponsable() {
   const perimetreQuartiers = useMemo(() => {
     const correspondQuartier = (quartier) => quartiersSelectionnes.length === 0
       || quartiersSelectionnes.some((choisi) => (choisi === '__none__' ? !quartier : quartier === choisi));
-    const cibles = targets.filter((target) => correspondQuartier(target.quartier));
-    const sansCompteur = ciblesSansCompteur.filter((abonne) => correspondQuartier(abonne.quartier));
+    const cibles = targets.filter((target) => correspondQuartier(fokontanyAbonne(target)));
+    const sansCompteur = ciblesSansCompteur.filter((abonne) => correspondQuartier(fokontanyAbonne(abonne)));
     return {
       abonnes: new Set(cibles.map((target) => target.abonne_id)).size,
       compteurs: new Set(cibles.map((target) => target.compteur_id)).size,
@@ -622,12 +637,12 @@ function ControlesResponsable() {
     const correspondQuartier = (quartier) => quartiersSelectionnes.length === 0
       || quartiersSelectionnes.some((choisi) => (choisi === '__none__' ? !quartier : quartier === choisi));
     const lignes = campaignsMissions.filter(
-      (mission) => mission.statut !== 'ANNULEE' && correspondQuartier(mission.quartier)
+      (mission) => mission.statut !== 'ANNULEE' && correspondQuartier(normaliserNomQuartier(mission.fokontany))
     );
     return {
       total: lignes.length,
       jour2: lignes.filter((mission) => jourCycleDe(dateInput(mission.date_prevue)) === 2).length,
-      jour3: lignes.filter((mission) => jourCycleDe(dateInput(mission.date_prevue)) === 3).length,
+      jour3: lignes.filter((mission) => Boolean(dateInput(mission.date_limite))).length,
       abonnes: new Set(lignes.map((mission) => mission.abonne_id)).size,
       compteurs: new Set(lignes.map((mission) => mission.compteur_id)).size,
     };
@@ -646,27 +661,25 @@ function ControlesResponsable() {
     return null;
   }
 
-  /* Répartition de la sélection courante entre les deux journées de terrain. */
+  /* Tous les abonnés sélectionnés sont visités au Jour 2 ; leur dossier est finalisé au Jour 3. */
   const repartitionSelection = useMemo(() => {
     const choisis = targets.filter((target) => selection[target.compteur_id]?.selected);
     const abonnes = new Set();
     const compteurs = new Set();
     let jour2 = 0;
-    let jour3 = 0;
     let sansDate = 0;
     for (const target of choisis) {
       abonnes.add(target.abonne_id);
       compteurs.add(target.compteur_id);
       const jour = jourCycleDe(selection[target.compteur_id]?.date_prevue);
       if (jour === 2) jour2 += 1;
-      else if (jour === 3) jour3 += 1;
       else sansDate += 1;
     }
-    return { missions: choisis.length, abonnes: abonnes.size, compteurs: compteurs.size, jour2, jour3, sansDate };
+    return { missions: choisis.length, abonnes: abonnes.size, compteurs: compteurs.size, jour2, jour3: jour2, sansDate };
   }, [targets, selection, campaignCycles]);
 
   const filterValues = useMemo(() => ({
-    quartiers: [...new Set(campaignsMissions.map((mission) => mission.quartier).filter(Boolean))].sort(),
+    quartiers: [...new Set(campaignsMissions.map((mission) => normaliserNomQuartier(mission.fokontany)).filter(Boolean))].sort(),
     agents: (() => {
       const options = new Map();
       campaignsMissions.filter((mission) => mission.agent_id).forEach((mission) => {
@@ -703,16 +716,16 @@ function ControlesResponsable() {
   }, [missionCible, loading, campaignsMissions]);
 
   const visibleMissions = useMemo(() => campaignsMissions.filter((mission) => (
-    (!String(filters.search || '').trim() || [mission.abonne_nom, mission.abonne_prenom, mission.numero_abonne, mission.numero_compteur, mission.adresse, mission.quartier]
+    (!String(filters.search || '').trim() || [mission.abonne_nom, mission.abonne_prenom, mission.numero_abonne, mission.numero_compteur, mission.adresse, mission.quartier, mission.fokontany]
       .some((value) => String(value || '').toLowerCase().includes(String(filters.search).trim().toLowerCase()))) &&
-    (!filters.quartier || (filters.quartier === '__none__' ? !mission.quartier : mission.quartier === filters.quartier)) &&
+    (!filters.quartier || (filters.quartier === '__none__' ? !normaliserNomQuartier(mission.fokontany) : normaliserNomQuartier(mission.fokontany) === filters.quartier)) &&
     (!filters.agent || String(mission.agent_id || '') === filters.agent) &&
     (!filters.date || dateInput(mission.date_prevue) === filters.date) &&
     (!filters.statut || mission.statut === filters.statut)
   )), [campaignsMissions, filters]);
 
   const missionsCarte = useMemo(() => visibleMissions.filter((mission) =>
-    ['PLANIFIEE', 'EN_COURS', 'A_CONTROLER', 'A_REPROGRAMMER'].includes(mission.statut)
+    ['PLANIFIEE', 'EN_COURS', 'A_REPROGRAMMER'].includes(mission.statut)
   ), [visibleMissions]);
 
   const selectedTargetPreview = useMemo(() => {
@@ -778,7 +791,7 @@ function ControlesResponsable() {
   ])), [campaignsMissions]);
 
   const quartierCounts = useMemo(() => Object.entries(campaignsMissions.reduce((result, mission) => {
-    const key = mission.quartier || 'Quartier non renseigné';
+    const key = normaliserNomQuartier(mission.fokontany) || 'Fokontany non renseigné';
     result[key] = (result[key] || 0) + 1;
     return result;
   }, {})).sort((a, b) => b[1] - a[1]), [campaignsMissions]);
@@ -800,7 +813,7 @@ function ControlesResponsable() {
   async function createCampaign(event) {
     event.preventDefault();
     if (!draftDatesValid) {
-      setError('Choisissez une période dans le mois sélectionné, avec le Jour 1 de préparation, le Jour 2 de descente et le Jour 3 de contrôle/finalisation.');
+      setError('Choisissez une période dans le mois sélectionné, avec le jour de préparation et les deux jours de terrain.');
       return;
     }
     setSaving(true);
@@ -845,7 +858,7 @@ function ControlesResponsable() {
   async function saveCampaignDates() {
     if (!activeCampaign || activeCampaign.statut !== 'BROUILLON') return;
     if (!draftDatesValid) {
-      setError('Les dates du brouillon doivent rester dans son mois et inclure le Jour 2 de descente et le Jour 3 de contrôle/finalisation après la préparation.');
+      setError('Les dates du brouillon doivent rester dans son mois et inclure les deux jours de terrain après la préparation.');
       return;
     }
 
@@ -907,7 +920,7 @@ function ControlesResponsable() {
       date_prevue: value.date_prevue || null,
       priorite: value.priorite || null,
       nouvelle_visite: Boolean(value.nouvelle_visite),
-      suivi_periodique: Boolean(value.suivi_periodique),
+      suivi_periodique: false,
       observations: value.observations || '',
     }));
     if (!missions.length) {
@@ -921,8 +934,8 @@ function ControlesResponsable() {
     if (!missionDateRangeValid || !selectedDatesValid) {
       setError(
         isPublishedCampaign
-          ? `Aucune date sélectionnée n’est compatible. Pour un planning publié, choisissez une date de contrôle du ${dateLabel(missionDateMin)} au ${dateLabel(missionDateMax)}.`
-          : `Les dates de contrôle doivent être comprises entre le ${dateLabel(missionDateMin)} et le ${dateLabel(missionDateMax)}. Le premier jour du planning est réservé à la préparation.`
+          ? `Choisissez une date de descente correspondant au Jour 2 d’un cycle complet (${dateLabel(missionDateMin)} au ${dateLabel(missionDateMax)}). Le Jour 3 sera réservé à la finalisation.`
+          : `Les dates de descente doivent correspondre au Jour 2 d’un cycle complet. Le Jour 3 est calculé automatiquement pour la finalisation.`
       );
       return;
     }
@@ -1047,7 +1060,7 @@ function ControlesResponsable() {
         agent_id: draft.agent_id || null,
         date_prevue: draft.date_prevue || null,
         statut: draft.statut,
-        suivi_periodique: Boolean(draft.suivi_periodique),
+        suivi_periodique: false,
         observations: draft.observations || '',
       });
       setNotice(`Mission #${mission.mission_id} mise à jour.`);
@@ -1093,8 +1106,8 @@ function ControlesResponsable() {
             : '';
   /* Date proposée par défaut pour une visite : le premier jour de terrain du
      cycle choisi qui n'est pas encore passé. */
-  const dateTerrainCycleChoisi = selectedCycle
-    ? (selectedCycle.descente >= aujourdhui ? selectedCycle.descente : '')
+  const dateTerrainCycleChoisi = selectedCycle?.descente >= aujourdhui
+    ? selectedCycle.descente
     : '';
   const dateVisiteParDefaut = !missionDateRangeValid
     ? ''
@@ -1107,7 +1120,7 @@ function ControlesResponsable() {
       /* Une mission encore sans date (brouillon en préparation) est
          rattachée au premier cycle afin de rester visible au Jour 1. */
       if (!prevue) return selectedCycle === campaignCycles[0];
-      return [selectedCycle.descente, selectedCycle.finalisation].includes(prevue);
+      return prevue === selectedCycle.descente;
     })
     : [];
 
@@ -1130,14 +1143,14 @@ function ControlesResponsable() {
         date: selectedCycle.descente,
         phase: 'DESCENTE',
         roleCourt: 'Descente terrain',
-        role: 'Journée de descente terrain et de relevé',
+        role: 'Première journée de contrôle',
       },
       {
         numero: 3,
         date: selectedCycle.finalisation,
         phase: 'FINALISATION',
-        roleCourt: 'Contrôle et finalisation',
-        role: 'Vérification des relevés reçus et finalisation des missions',
+        roleCourt: 'Finalisation',
+        role: 'Vérification et finalisation des dossiers du Jour 2',
       },
     ];
 
@@ -1145,33 +1158,30 @@ function ControlesResponsable() {
       if (day.numero === 1) return { ...day, cycle: selectedCycle };
       const planifiees = missionsDuCycle.filter((mission) => (
         mission.statut !== 'ANNULEE'
-        && (day.numero === 3
-          ? [selectedCycle.descente, selectedCycle.finalisation].includes(dateInput(mission.date_prevue))
-          : dateInput(mission.date_prevue) === day.date)
+        && (day.numero === 2
+          ? dateInput(mission.date_prevue) === day.date
+          : dateInput(mission.date_limite) === day.date)
       ));
-      /* Une visite effectuée reste comptée sur sa journée prévue, même si la
-         date réelle est postérieure : le retard est signalé à part et n’ajoute
-         aucune journée au cycle. */
-      const realisees = planifiees.filter((mission) => (
-        ['A_CONTROLER', 'TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut)
-        && Boolean(mission.date_visite_reelle)
-      ));
+      /* Jour 2 suit la visite réelle ; Jour 3 suit la confirmation explicite
+         de finalisation. Les deux échéances portent sur les mêmes missions. */
+      const realisees = day.numero === 2
+        ? planifiees.filter((mission) => Boolean(mission.date_visite_reelle)
+          || ['TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut))
+        : planifiees.filter((mission) => Boolean(mission.date_finalisation_reelle)
+          || (mission.statut === 'TERMINEE' && Boolean(mission.date_visite_reelle)));
       const enRetard = realisees.filter((mission) => (
-        dateInput(mission.date_visite_reelle) > day.date
+        dateInput(day.numero === 2 ? mission.date_visite_reelle : mission.date_finalisation_reelle) > day.date
       ));
       return {
         ...day,
         cycle: selectedCycle,
         prevues: planifiees.length,
         realisees: realisees.length,
-        verifiees: realisees.filter((mission) => (
-          mission.statut === 'TERMINEE' && mission.releve_exploitable === true
-        )).length,
+        verifiees: realisees.filter((mission) => mission.releve_exploitable === true).length,
         enRetard: enRetard.length,
-        aFinaliser: day.numero === 3
-          ? planifiees.filter((mission) => mission.statut === 'A_CONTROLER').length
-          : 0,
-        restantes: planifiees.filter((mission) => ['EN_ATTENTE', 'PLANIFIEE', 'EN_COURS'].includes(mission.statut)).length,
+        restantes: planifiees.filter((mission) => day.numero === 2
+          ? !mission.date_visite_reelle && !['TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut)
+          : !mission.date_finalisation_reelle && !(mission.statut === 'TERMINEE' && mission.date_visite_reelle)).length,
       };
     });
   }, [selectedCycle, missionsDuCycle]);
@@ -1183,14 +1193,13 @@ function ControlesResponsable() {
       abonnes: new Set(actives.map((mission) => mission.abonne_id)).size,
       compteurs: new Set(actives.map((mission) => mission.compteur_id)).size,
       visites: actives.filter((mission) => (
-        ['A_CONTROLER', 'TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut) &&
+        ['TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut) &&
         Boolean(mission.date_visite_reelle)
       )).length,
       verifiees: actives.filter((mission) => (
         mission.statut === 'TERMINEE' && mission.releve_exploitable === true
       )).length,
-      enAttente: actives.filter((mission) => ['EN_ATTENTE', 'PLANIFIEE', 'EN_COURS', 'A_CONTROLER'].includes(mission.statut)).length,
-      aFinaliser: actives.filter((mission) => mission.statut === 'A_CONTROLER').length,
+      enAttente: actives.filter((mission) => ['EN_ATTENTE', 'PLANIFIEE', 'EN_COURS'].includes(mission.statut)).length,
       suivis: actives.filter((mission) => mission.statut === 'A_REPROGRAMMER').length,
       annulees: campaignsMissions.length - actives.length,
     };
@@ -1201,11 +1210,12 @@ function ControlesResponsable() {
     && bilan.missions > 0
     && calendrierEnAttente === 0;
 
-  /* A_CONTROLER et TERMINEE sont des statuts de traitement serveur : le Responsable
-     les consulte, mais ne peut pas les affecter manuellement depuis ce tableau. */
+  /* TERMINEE figure dans la liste pour que le statut réel d’une mission
+     terminée s’affiche correctement ; ce choix reste désactivé sur ces
+     lignes, le statut n’est posé que par l’enregistrement du relevé. */
   const statusSelectValues = activeCampaign?.statut === 'PUBLIEE'
-    ? ['PLANIFIEE', 'EN_COURS', 'A_CONTROLER', 'TERMINEE', 'A_REPROGRAMMER', 'ANNULEE']
-    : ['EN_ATTENTE', 'PLANIFIEE', 'EN_COURS', 'A_CONTROLER', 'TERMINEE', 'A_REPROGRAMMER', 'ANNULEE'];
+    ? ['PLANIFIEE', 'EN_COURS', 'TERMINEE', 'A_REPROGRAMMER', 'ANNULEE']
+    : ['EN_ATTENTE', 'PLANIFIEE', 'EN_COURS', 'TERMINEE', 'A_REPROGRAMMER', 'ANNULEE'];
   const duplicateMissionCount = Number.isFinite(Number(duplicateCampaign?.nombre_missions))
     ? Number(duplicateCampaign.nombre_missions)
     : Array.isArray(duplicateCampaign?.missions)
@@ -1351,7 +1361,7 @@ function ControlesResponsable() {
        On enregistre donc explicitement les quartiers disponibles. */
     const quartiersAEnregistrer = quartiersReels(quartiersPreparationDraft);
     if (quartiersAEnregistrer.length === 0) {
-      setPreparationModalError('Veuillez sélectionner au moins un quartier à contrôler avant de poursuivre.');
+      setPreparationModalError('Veuillez sélectionner au moins un fokontany à contrôler avant de poursuivre.');
       return;
     }
 
@@ -1368,7 +1378,7 @@ function ControlesResponsable() {
     );
     if (quartiersSansAgent.length) {
       setPreparationModalError(
-        `Attribuez chaque quartier à un Agent avant de poursuivre : ${quartiersSansAgent.map((quartier) => (quartier === '__none__' ? 'quartier non renseigné' : quartier)).join(', ')}.`
+        `Attribuez chaque fokontany à un Agent avant de poursuivre : ${quartiersSansAgent.map((quartier) => (quartier === '__none__' ? 'fokontany non renseigné' : quartier)).join(', ')}.`
       );
       return;
     }
@@ -1376,7 +1386,7 @@ function ControlesResponsable() {
       (agentId) => !affectationsChoisies.some((paire) => String(paire.agent_id) === String(agentId))
     );
     if (agentsSansQuartier.length) {
-      setPreparationModalError('Chaque Agent sélectionné doit recevoir au moins un quartier, ou être retiré de la sélection.');
+      setPreparationModalError('Chaque Agent sélectionné doit recevoir au moins un fokontany, ou être retiré de la sélection.');
       return;
     }
 
@@ -1389,8 +1399,8 @@ function ControlesResponsable() {
           agents: agentsPreparationDraft,
           quartiers: quartiersAEnregistrer,
           affectations: affectationsChoisies,
-          /* Cycle choisi par le Responsable : les missions sont créées sur ses
-             Jours 2 et 3, et non plus sur un cycle deviné par le serveur. */
+          /* Cycle choisi par le Responsable : toutes les visites sont planifiées au Jour 2 ;
+             le backend associe le Jour 3 à leur finalisation. */
           cycle_preparation: selectedCycle.preparation,
         }
       );
@@ -1403,9 +1413,9 @@ function ControlesResponsable() {
       setAgentIdsSelectionnes([...new Set(lignes.map((ligne) => String(ligne.agent_id)))]);
       setQuartiersSelectionnes(quartiersReelsDepuis(
         targets,
-        [...new Set(lignes.map((ligne) => (ligne.quartier ? ligne.quartier : '__none__')))]
+        [...new Set(lignes.map((ligne) => localisationAffectation(ligne) || '__none__'))]
       ));
-      /* Les missions du quartier sont créées côté serveur : on recharge le
+      /* Les missions du quartier sont créées côté serveur au Jour 2 ; le Jour 3 est leur échéance de finalisation. On recharge le
          planning pour afficher les missions réellement enregistrées, sans
          jamais réutiliser une liste de sélection devenue obsolète. */
       const missionsCreees = Number(response.data?.missions_creees || 0);
@@ -1415,15 +1425,17 @@ function ControlesResponsable() {
       setPreparationStep('recap');
       const ciblesRetenues = targets.filter((target) => (
         lignes.some((ligne) => (
-          ligne.quartier ? target.quartier === ligne.quartier : !target.quartier
+          localisationAffectation(ligne)
+            ? fokontanyAbonne(target) === localisationAffectation(ligne)
+            : !fokontanyAbonne(target)
         ))
       )).length;
       const nombreAgents = new Set(lignes.map((ligne) => ligne.agent_id)).size;
-      const nombreQuartiers = new Set(lignes.map((ligne) => ligne.quartier)).size;
+      const nombreQuartiers = new Set(lignes.map((ligne) => localisationAffectation(ligne))).size;
       const suiviMissions = missionsCreees > 0
         ? `${missionsCreees} mission${missionsCreees > 1 ? 's' : ''} enregistrée${missionsCreees > 1 ? 's' : ''} et Agent${nombreAgents > 1 ? 's' : ''} notifié${nombreAgents > 1 ? 's' : ''}`
-        : 'aucune nouvelle mission à créer : les compteurs de ces quartiers sont déjà planifiés';
-      setNotice(`Préparation enregistrée pour le Cycle ${selectedCycle.numero} (Jour 2 : ${dateLabel(selectedCycle.descente, DATE_COURTE)} · Jour 3 : ${dateLabel(selectedCycle.finalisation, DATE_COURTE)}) : ${nombreAgents} Agent${nombreAgents > 1 ? 's' : ''} et ${nombreQuartiers} quartier${nombreQuartiers > 1 ? 's' : ''} · ${ciblesRetenues} compteur${ciblesRetenues > 1 ? 's' : ''} couvert${ciblesRetenues > 1 ? 's' : ''} · ${suiviMissions}.`);
+        : 'aucune nouvelle mission à créer : les compteurs de ces fokontany sont déjà planifiés';
+      setNotice(`Préparation enregistrée pour le Cycle ${selectedCycle.numero} (descente Jour 2 : ${dateLabel(selectedCycle.descente, DATE_COURTE)} · finalisation Jour 3 : ${dateLabel(selectedCycle.finalisation, DATE_COURTE)}) : ${nombreAgents} Agent${nombreAgents > 1 ? 's' : ''} et ${nombreQuartiers} fokontany · ${ciblesRetenues} compteur${ciblesRetenues > 1 ? 's' : ''} couvert${ciblesRetenues > 1 ? 's' : ''} · ${suiviMissions}.`);
       if (response.data?.avertissement) setPreparationModalError(response.data.avertissement);
     } catch (requestError) {
       setPreparationModalError(
@@ -1450,21 +1462,22 @@ function ControlesResponsable() {
     if (!campaignEditable || !missionDateRangeValid) return;
     const agentsDuQuartier = new Map();
     for (const ligne of affectations || []) {
-      const cle = ligne.quartier ? ligne.quartier : '__none__';
+      const cle = localisationAffectation(ligne) || '__none__';
       if (!agentsDuQuartier.has(cle)) agentsDuQuartier.set(cle, []);
       agentsDuQuartier.get(cle).push(String(ligne.agent_id));
     }
     setSelection((previous) => {
       const suivant = { ...previous };
       for (const target of targets) {
-        const cle = target.quartier ? target.quartier : '__none__';
+        const cle = fokontanyAbonne(target) || '__none__';
         if (!agentsDuQuartier.has(cle)) continue;
         const existante = campaignsMissions.find(
           (mission) => Number(mission.compteur_id) === Number(target.compteur_id)
         );
-        const dejaPlanifiee = existante
-          && !['TERMINEE', 'A_REPROGRAMMER'].includes(existante.statut);
-        if (dejaPlanifiee) continue;
+        // Une mission déjà créée, même terminée, n'est jamais réaffectée
+        // automatiquement à une nouvelle tournée. Une contre-visite doit
+        // être choisie explicitement dans la liste des compteurs.
+        if (existante) continue;
         const agentsCles = [...new Set(agentsDuQuartier.get(cle))];
         suivant[target.compteur_id] = {
           ...(previous[target.compteur_id] || {}),
@@ -1474,7 +1487,7 @@ function ControlesResponsable() {
             : (previous[target.compteur_id]?.agent_id || ''),
           date_prevue: previous[target.compteur_id]?.date_prevue
             || selectionDateParDefaut(target),
-          nouvelle_visite: Boolean(existante),
+          nouvelle_visite: false,
         };
       }
       return suivant;
@@ -1486,17 +1499,16 @@ function ControlesResponsable() {
       (mission) => Number(mission.compteur_id) === Number(target.compteur_id)
     );
     const dateExistante = dateInput(existante?.date_prevue);
-    return jourCycleDe(dateExistante) === 2 && dateExistante >= missionDateMin && dateExistante <= missionDateMax
+    return dateExistante >= missionDateMin && dateExistante <= missionDateMax
       ? dateExistante
       : (dateVisiteParDefaut || missionDateMin);
   }
 
-  function affecterJourSelection(jourCible = 2) {
-    if (jourCible !== 2) return;
+  function affecterJourSelection() {
     const dateCible = selectedCycle?.descente;
     if (!dateCible) return;
     if (dateCible < aujourdhui) {
-      setError(`Le Jour ${jourCible} du Cycle ${selectedCycle.numero} (${dateLabel(dateCible, DATE_COURTE)}) est déjà passé. Sélectionnez un cycle à venir.`);
+      setError(`La descente du Cycle ${selectedCycle.numero} (${dateLabel(dateCible, DATE_COURTE)}) est déjà passée. Sélectionnez un cycle à venir.`);
       return;
     }
     setSelection((previous) => {
@@ -1504,12 +1516,11 @@ function ControlesResponsable() {
       for (const target of targets) {
         const draft = previous[target.compteur_id];
         if (!draft?.selected) continue;
-        suivant[target.compteur_id] = { ...draft, date_prevue: dateCible };
+        suivant[target.compteur_id] = { ...draft, date_prevue: dateCible, suivi_periodique: false };
       }
       return suivant;
     });
   }
-
 
   return (
     <ResponsableLayout title="Planning des contrôles">
@@ -1517,7 +1528,7 @@ function ControlesResponsable() {
         <section className="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-jr-bordure bg-jr-surface p-5 shadow-sm">
           <div className="max-w-3xl">
             <h2 className="text-xl font-bold text-jr-titre">Contrôles des abonnés</h2>
-            <p className="mt-1.5 text-sm leading-6 text-jr-faible">Sélectionnez un cycle de trois jours dans le calendrier, préparez ses affectations Agent–Quartier, puis suivez séparément la date prévue, l’intervention réelle et le relevé vérifié.</p>
+            <p className="mt-1.5 text-sm leading-6 text-jr-faible">Sélectionnez un cycle de trois jours, affectez les abonnés aux Agents et planifiez leurs visites au Jour 2. Le Jour 3 est l’échéance de vérification et de finalisation des mêmes dossiers.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={load} disabled={loading || saving} className="inline-flex items-center gap-2 rounded-md border border-jr-bordure px-3.5 py-2.5 text-sm font-semibold text-jr-doux hover:bg-jr-eau-pale disabled:opacity-60">
@@ -1655,7 +1666,7 @@ function ControlesResponsable() {
         {activeCampaign && (
           <>
             <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6" aria-label="Récapitulatif des missions">
-              {['PLANIFIEE', 'EN_ATTENTE', 'EN_COURS', 'A_CONTROLER', 'TERMINEE', 'A_REPROGRAMMER'].map((status) => (
+              {['PLANIFIEE', 'EN_ATTENTE', 'EN_COURS', 'TERMINEE', 'A_REPROGRAMMER'].map((status) => (
                 <div key={status} className="rounded-lg border border-jr-bordure bg-jr-surface px-4 py-3">
                   <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">{STATUS[status].label}</p>
                   <p className="mt-1 text-2xl font-bold tabular-nums" style={{ color: STATUS[status].color }}>{counts[status] || 0}</p>
@@ -1671,7 +1682,7 @@ function ControlesResponsable() {
               <div className="flex flex-wrap items-baseline justify-between gap-3">
                 <div>
                   <h3 className="font-bold text-jr-titre">Calendrier de la campagne</h3>
-                  <p className="mt-1 text-sm text-jr-faible">Le Jour 1 présente les affectations Agent–Quartier ; les jours de terrain distinguent les missions prévues, les interventions réalisées et les consommations vérifiées.</p>
+                  <p className="mt-1 text-sm text-jr-faible">Le Jour 1 est réservé à la préparation. Le Jour 2 correspond aux visites des abonnés affectés ; le Jour 3 sert à vérifier et finaliser les résultats de ces mêmes visites.</p>
                 </div>
                 <CalendarDays size={19} className="text-jr-lien" />
               </div>
@@ -1688,7 +1699,7 @@ function ControlesResponsable() {
               </div>
               <p id="aide-preparation-cycle" role={blocagePreparation ? 'status' : undefined} className={`mt-2 text-xs ${blocagePreparation ? 'font-medium text-jr-attention' : 'text-jr-faible'}`}>
                 {blocagePreparation || (selectedCycle
-                  ? `Aujourd’hui : ${dateLabel(aujourdhui, DATE_LONGUE)}. Les visites du Cycle ${selectedCycle.numero} seront planifiées au Jour 2 (${dateLabel(selectedCycle.descente, DATE_COURTE)}). Le Jour 3 (${dateLabel(selectedCycle.finalisation, DATE_COURTE)}) est réservé au contrôle et à la finalisation.`
+                  ? `Aujourd’hui : ${dateLabel(aujourdhui, DATE_LONGUE)}. Les visites du Cycle ${selectedCycle.numero} auront lieu au Jour 2 (${dateLabel(selectedCycle.descente, DATE_COURTE)}). Le Jour 3 (${dateLabel(selectedCycle.finalisation, DATE_COURTE)}) sera réservé à la vérification et à la finalisation des mêmes dossiers.`
                   : '')}
               </p>
               <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
@@ -1706,7 +1717,7 @@ function ControlesResponsable() {
                     </span>
                     {day.numero === 1 && (
                       <div className="mt-2 space-y-1.5 border-t border-jr-bordure pt-2">
-                        <span className="block text-[10px] font-semibold uppercase tracking-wide text-jr-faible">Agents et quartiers affectés</span>
+                        <span className="block text-[10px] font-semibold uppercase tracking-wide text-jr-faible">Agents et fokontany affectés</span>
                         {lignesAffectationsPreparees.length ? lignesAffectationsPreparees.map((ligne, index) => (
                           <span key={ligne.cle} className="flex items-start gap-1.5 text-xs leading-5 text-jr-doux">
                             <span className="shrink-0 font-semibold text-jr-lien">{index + 1}.</span>
@@ -1748,14 +1759,7 @@ function ControlesResponsable() {
                       </span>
                     )}
                     {day.numero > 1 && day.restantes > 0 && (
-                      <span className="mt-2 block text-xs font-medium text-jr-attention">
-                        {day.numero === 3 ? `${day.restantes} mission${day.restantes > 1 ? 's sans' : ' sans'} résultat de visite` : `${day.restantes} mission${day.restantes > 1 ? 's' : ''} à effectuer`}
-                      </span>
-                    )}
-                    {day.numero === 3 && day.aFinaliser > 0 && (
-                      <span className="mt-1 block text-xs font-semibold text-jr-attention">
-                        {day.aFinaliser} relevé{day.aFinaliser > 1 ? 's' : ''} en attente de finalisation Agent
-                      </span>
+                      <span className="mt-2 block text-xs font-medium text-jr-attention">{day.restantes} mission{day.restantes > 1 ? 's' : ''} à effectuer</span>
                     )}
                     {day.numero > 1 && day.realisees > 0 && (
                       <span className="mt-1 block text-xs font-medium text-jr-ok">Interventions enregistrées</span>
@@ -1791,7 +1795,7 @@ function ControlesResponsable() {
                     {calendrierPretPourCloture ? (
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <p className="text-sm font-medium text-jr-ok">
-                          Toutes les descentes ont un résultat enregistré : vérifiez les relevés en attente de finalisation du Jour 3, traitez les suivis, puis clôturez la campagne.
+                          Toutes les descentes prévues sont terminées : examinez les résultats, puis clôturez la campagne.
                         </p>
                         <button type="button" onClick={() => cloturerCampagne(false)} disabled={saving} className="jr-btn jr-btn-bleu inline-flex items-center gap-2 rounded-md px-4 py-2.5 text-sm font-semibold disabled:opacity-60">
                           <CheckCircle2 size={16} />{saving ? 'Clôture…' : 'Clôturer la campagne'}
@@ -1829,7 +1833,7 @@ function ControlesResponsable() {
 
             <section className="grid gap-4 lg:grid-cols-2">
               <div className="rounded-xl border border-jr-bordure bg-jr-surface p-5 shadow-sm">
-                <h3 className="font-bold text-jr-titre">Missions par quartier</h3>
+                <h3 className="font-bold text-jr-titre">Missions par fokontany</h3>
                 <div className="mt-3 divide-y divide-jr-bordure">
                   {quartierCounts.length ? quartierCounts.map(([name, count]) => <div key={name} className="flex justify-between gap-3 py-2.5 text-sm"><span className="text-jr-doux">{name}</span><span className="font-semibold tabular-nums text-jr-texte">{count}</span></div>) : <p className="py-4 text-sm text-jr-faible">Aucune mission enregistrée.</p>}
                 </div>
@@ -1857,9 +1861,9 @@ function ControlesResponsable() {
                   <input value={filters.search || ''} onChange={(event) => setFilters((previous) => ({ ...previous, search: event.target.value }))} placeholder="Rechercher…" className="jr-field w-full rounded-md border py-2.5 pl-9 pr-3 text-sm" />
                 </label>
                 <label>
-                  <span className="sr-only">Filtrer par quartier</span>
+                  <span className="sr-only">Filtrer par fokontany</span>
                   <select value={filters.quartier} onChange={(event) => setFilters((previous) => ({ ...previous, quartier: event.target.value }))} className="jr-field w-full rounded-md border px-3 py-2.5 text-sm">
-                    <option value="">Tous les quartiers</option><option value="__none__">Quartier non renseigné</option>{filterValues.quartiers.map((quarter) => <option key={quarter} value={quarter}>{quarter}</option>)}
+                    <option value="">Tous les fokontany</option><option value="__none__">Fokontany non renseigné</option>{filterValues.quartiers.map((quarter) => <option key={quarter} value={quarter}>{quarter}</option>)}
                   </select>
                 </label>
                 <label>
@@ -1913,7 +1917,7 @@ function ControlesResponsable() {
                           <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold text-white" style={{ backgroundColor: mission.isTarget ? '#7c3aed' : status.color }}>{mission.isTarget ? 'À planifier' : status.label}</span>
                         </span>
                         <span className="mt-1 block text-xs text-jr-doux">{mission.adresse || 'Adresse incomplète'} · {mission.quartier || 'Quartier non renseigné'}{mission.commune ? ` · ${mission.commune}` : ''}</span>
-                        <span className="mt-1 block text-xs text-jr-faible">{mission.type_compteur === 'EAU' ? 'Eau' : 'Électricité'} · Date de visite prévue : {dateLabel(mission.date_prevue)} · Date réelle : {mission.date_visite_reelle ? dateLabel(mission.date_visite_reelle) : 'Visite non encore effectuée'} · {mission.numero_abonne} · {mission.agent_prenom || 'Agent non affecté'} {mission.agent_nom || ''}</span>
+                        <span className="mt-1 block text-xs text-jr-faible">{mission.type_compteur === 'EAU' ? 'Eau' : 'Électricité'} · Jour 2 — descente prévue : {dateLabel(mission.date_prevue)} · Date réelle : {mission.date_visite_reelle ? dateLabel(mission.date_visite_reelle) : 'Visite non encore effectuée'} · {mission.numero_abonne} · {mission.agent_prenom || 'Agent non affecté'} {mission.agent_nom || ''}</span>
                         {!coordonneesValides(mission) && <span className="mt-1 block text-xs text-jr-attention">Position GPS non renseignée — ouvrez la fiche pour la définir</span>}
                       </button>
                     );
@@ -1983,10 +1987,10 @@ function ControlesResponsable() {
               <div className="mt-3 space-y-3 rounded-md border border-jr-bordure bg-jr-eau-pale/40 p-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="text-sm text-jr-doux">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Étape 1 · Agents et quartiers</p>
-                    <p className="mt-1"><strong>{agentIdsSelectionnes.length}</strong> Agent{agentIdsSelectionnes.length > 1 ? 's' : ''} sélectionné{agentIdsSelectionnes.length > 1 ? 's' : ''} · <strong>{quartiersSelectionnes.length}</strong> quartier{quartiersSelectionnes.length > 1 ? 's' : ''} retenu{quartiersSelectionnes.length > 1 ? 's' : ''}.</p>
+                    <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Étape 1 · Agents et fokontany</p>
+                    <p className="mt-1"><strong>{agentIdsSelectionnes.length}</strong> Agent{agentIdsSelectionnes.length > 1 ? 's' : ''} sélectionné{agentIdsSelectionnes.length > 1 ? 's' : ''} · <strong>{quartiersSelectionnes.length}</strong> fokontany retenu{quartiersSelectionnes.length > 1 ? 's' : ''}.</p>
                     <p className="mt-1 text-xs text-jr-faible">
-                      Quartiers : {quartiersSelectionnes.length === 0 ? 'tous les quartiers' : quartiersSelectionnes.map((quartier) => quartier === '__none__' ? 'quartier non renseigné' : quartier).join(', ')}.
+                      Fokontany : {quartiersSelectionnes.length === 0 ? 'tous les fokontany' : quartiersSelectionnes.map((quartier) => quartier === '__none__' ? 'fokontany non renseigné' : quartier).join(', ')}.
                     </p>
                     {affectationsPreparees.length > 0 ? (
                       <p className="mt-1 text-xs font-semibold text-jr-texte">Préparation enregistrée dans le planning #{activeCampaign?.id} : elle reste visible dans le détail du Jour 1 après actualisation.</p>
@@ -2003,7 +2007,7 @@ function ControlesResponsable() {
                     {affectationsPreparees.map((agent) => (
                       <li key={agent.cle} className="rounded-md border border-jr-bordure bg-jr-surface p-2.5">
                         <p className="text-sm font-semibold text-jr-texte">{agent.nom}<span className="ml-1 text-xs font-normal text-jr-faible">· {agent.identifiant || `Agent #${agent.cle}`}</span></p>
-                        <p className="mt-1 text-xs text-jr-doux">{agent.quartiers.map((quartier) => quartier || 'Quartier non renseigné').join(' · ') || 'Aucun quartier attribué'}</p>
+                        <p className="mt-1 text-xs text-jr-doux">{agent.quartiers.map((quartier) => quartier || 'Fokontany non renseigné').join(' · ') || 'Aucun fokontany attribué'}</p>
                         <p className="mt-1 text-[11px] text-jr-faible">Jour 2 · {dateLabel(preparationModalCycle.descente, { day: '2-digit', month: '2-digit', year: 'numeric' })} — Jour 3 · {dateLabel(preparationModalCycle.finalisation, { day: '2-digit', month: '2-digit', year: 'numeric' })}</p>
                       </li>
                     ))}
@@ -2011,7 +2015,7 @@ function ControlesResponsable() {
                 )}
               </div>
               <div className="mt-3 rounded-md border border-jr-bordure p-3">
-                <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Périmètre des quartiers retenus</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Périmètre des fokontany retenus</p>
                 <dl className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {[
                     ['Abonnés actifs', perimetreQuartiers.abonnes],
@@ -2028,7 +2032,7 @@ function ControlesResponsable() {
                 </dl>
                 {missionsQuartiersRetenus.total > 0 && (
                   <p className="mt-2 text-xs text-jr-doux">
-                    Répartition réellement enregistrée : <strong>{missionsQuartiersRetenus.jour2}</strong> mission{missionsQuartiersRetenus.jour2 > 1 ? 's' : ''} au Jour 2 · <strong>{missionsQuartiersRetenus.jour3}</strong> mission{missionsQuartiersRetenus.jour3 > 1 ? 's' : ''} héritée(s) au Jour 3, pour {missionsQuartiersRetenus.abonnes} abonné{missionsQuartiersRetenus.abonnes > 1 ? 's' : ''} et {missionsQuartiersRetenus.compteurs} compteur{missionsQuartiersRetenus.compteurs > 1 ? 's' : ''}.
+                    Répartition réellement enregistrée : <strong>{missionsQuartiersRetenus.jour2}</strong> mission{missionsQuartiersRetenus.jour2 > 1 ? 's' : ''} de descente au Jour 2 et <strong>{missionsQuartiersRetenus.jour3}</strong> dossier{missionsQuartiersRetenus.jour3 > 1 ? 's' : ''} à finaliser au Jour 3, pour {missionsQuartiersRetenus.abonnes} abonné{missionsQuartiersRetenus.abonnes > 1 ? 's' : ''} et {missionsQuartiersRetenus.compteurs} compteur{missionsQuartiersRetenus.compteurs > 1 ? 's' : ''}.
                   </p>
                 )}
                 {perimetreQuartiers.sansCompteur > 0 && (
@@ -2038,27 +2042,27 @@ function ControlesResponsable() {
                 )}
                 {quartiersPartages.length > 0 && (
                   <p role="status" className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
-                    Quartier{quartiersPartages.length > 1 ? 's' : ''} attribué{quartiersPartages.length > 1 ? 's' : ''} à plusieurs Agents ({quartiersPartages.map((quartier) => quartier === '__none__' ? 'non renseigné' : quartier).join(', ')}) : la répartition des compteurs entre ces Agents reste à préciser, aucun Agent n’est préaffecté automatiquement.
+Fokontany attribué{quartiersPartages.length > 1 ? 's' : ''} à plusieurs Agents ({quartiersPartages.map((quartier) => quartier === '__none__' ? 'non renseigné' : quartier).join(', ')}) : la répartition des compteurs entre ces Agents reste à préciser, aucun Agent n’est préaffecté automatiquement.
                   </p>
                 )}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-jr-bordure pt-3">
                   <p className="text-sm text-jr-doux">
-                    Répartition : <strong>{repartitionSelection.missions - repartitionSelection.sansDate}</strong> visite(s) planifiée(s) au Jour 2
+                    Planning : <strong>{repartitionSelection.jour2}</strong> descente{repartitionSelection.jour2 > 1 ? 's' : ''} au Jour 2 · <strong>{repartitionSelection.jour3}</strong> finalisation{repartitionSelection.jour3 > 1 ? 's' : ''} au Jour 3
                     {repartitionSelection.sansDate > 0 ? ` · ${repartitionSelection.sansDate} sans date de terrain` : ''}
                     {repartitionSelection.abonnes !== repartitionSelection.missions
                       ? ` · ${repartitionSelection.abonnes} abonné${repartitionSelection.abonnes > 1 ? 's' : ''} pour ${repartitionSelection.missions} compteur${repartitionSelection.missions > 1 ? 's' : ''}`
                       : ''}
                   </p>
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={() => affecterJourSelection(2)} disabled={!campaignEditable || !missionDateRangeValid || !repartitionSelection.missions} className="rounded-md border border-jr-bordure px-3 py-2 text-xs font-semibold text-jr-doux hover:bg-jr-eau-pale disabled:cursor-not-allowed disabled:opacity-50">Planifier toutes les visites au Jour 2</button>
+                    <button type="button" onClick={affecterJourSelection} disabled={!campaignEditable || !missionDateRangeValid || !repartitionSelection.missions} className="rounded-md border border-jr-bordure px-3 py-2 text-xs font-semibold text-jr-doux hover:bg-jr-eau-pale disabled:cursor-not-allowed disabled:opacity-50">Planifier les visites au Jour 2</button>
                   </div>
                 </div>
               </div>
               {!activeCampaign && <p className="mt-4 rounded-md border border-jr-elec-bordure bg-jr-elec-pale px-3 py-2 text-sm text-jr-doux">Créez d’abord le brouillon de campagne pour pouvoir ajouter des missions.</p>}
               <div className="mt-4 overflow-x-auto rounded-lg border border-jr-bordure">
-                <table className="min-w-[1380px] w-full text-left text-sm">
+                <table className="min-w-[1240px] w-full text-left text-sm">
                   <thead className="bg-jr-eau-pale text-[11px] uppercase tracking-wide text-jr-faible">
-                    <tr><th className="px-3 py-3">Abonné</th><th className="px-3 py-3">Adresse / quartier</th><th className="px-3 py-3">Compteur</th><th className="px-3 py-3">Dernier relevé</th><th className="px-3 py-3">Signaux historiques à examiner</th><th className="px-3 py-3">Date de visite</th><th className="px-3 py-3">Agent</th><th className="px-3 py-3">Suivi 3 jours</th><th className="px-3 py-3">Choisir</th></tr>
+                    <tr><th className="px-3 py-3">Abonné</th><th className="px-3 py-3">Adresse / quartier</th><th className="px-3 py-3">Compteur</th><th className="px-3 py-3">Dernier relevé</th><th className="px-3 py-3">Date de visite</th><th className="px-3 py-3">Agent</th><th className="px-3 py-3">Finalisation</th><th className="px-3 py-3">Choisir</th></tr>
                   </thead>
                   <tbody className="divide-y divide-jr-bordure">
                     {targetRows.map((target) => {
@@ -2069,29 +2073,28 @@ function ControlesResponsable() {
                       const canSelect = !alreadyScheduled || canRepeat;
                       const existingMission = campaignsMissions.find((mission) => Number(mission.compteur_id) === Number(target.compteur_id));
                       const existingDate = dateInput(existingMission?.date_prevue);
-                      const existingDateIsAvailable = jourCycleDe(existingDate) === 2 && existingDate >= missionDateMin && existingDate <= missionDateMax && estDateTerrain(existingDate, campaignStart, campaignEnd);
+                      const existingDateIsAvailable = existingDate >= missionDateMin && existingDate <= missionDateMax && jourCycleDe(existingDate) === 2;
                       const defaultDate = existingDateIsAvailable ? existingDate : dateVisiteParDefaut;
                       const mapTargetId = String(target.compteur_id);
                       return (
                         <tr key={target.compteur_id} className={`align-top ${selectedTargetId === mapTargetId ? 'bg-jr-eau-pale/50' : ''}`}>
                           <td className="px-3 py-3"><button type="button" onClick={() => setSelectedTargetId(mapTargetId)} className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jr-elec"><span className="font-semibold text-jr-texte">{target.abonne_prenom} {target.abonne_nom}</span><span className="mt-0.5 block text-xs text-jr-faible">{target.numero_abonne} · #{target.abonne_id}</span></button></td>
-                          <td className="max-w-64 px-3 py-3"><p className="text-jr-texte">{target.adresse || 'Adresse incomplète'}</p><p className="mt-0.5 text-xs text-jr-faible">{target.quartier || 'Quartier non renseigné'}{target.commune ? ` · ${target.commune}` : ''}</p>{coordonneesValides(target) ? <button type="button" onClick={() => setAbonneALocaliser(target)} className="mt-1.5 inline-flex items-center gap-1 rounded border border-jr-ok-bordure bg-jr-ok-pale px-2 py-1 text-[11px] font-semibold text-jr-ok transition-colors hover:bg-jr-surface"><MapPin size={11} aria-hidden="true" />Position GPS · modifier</button> : <button type="button" onClick={() => setAbonneALocaliser(target)} className="mt-1.5 inline-flex items-center gap-1 rounded border border-jr-attention/50 bg-jr-attention/10 px-2 py-1 text-[11px] font-semibold text-jr-attention transition-colors hover:bg-jr-attention/20"><MapPin size={11} aria-hidden="true" />Définir la position GPS</button>}</td>
+                          <td className="max-w-64 px-3 py-3"><p className="text-jr-texte">{target.adresse || 'Adresse incomplète'}</p><p className="mt-0.5 text-xs text-jr-faible"><span className="font-semibold">Fokontany {fokontanyAbonne(target) || 'non renseigné'}</span>{target.quartier ? ` · ${target.quartier}` : ''}{target.commune ? ` · ${target.commune}` : ''}</p>{coordonneesValides(target) ? <button type="button" onClick={() => setAbonneALocaliser(target)} className="mt-1.5 inline-flex items-center gap-1 rounded border border-jr-ok-bordure bg-jr-ok-pale px-2 py-1 text-[11px] font-semibold text-jr-ok transition-colors hover:bg-jr-surface"><MapPin size={11} aria-hidden="true" />Position GPS · modifier</button> : <button type="button" onClick={() => setAbonneALocaliser(target)} className="mt-1.5 inline-flex items-center gap-1 rounded border border-jr-attention/50 bg-jr-attention/10 px-2 py-1 text-[11px] font-semibold text-jr-attention transition-colors hover:bg-jr-attention/20"><MapPin size={11} aria-hidden="true" />Définir la position GPS</button>}</td>
                           <td className="px-3 py-3"><p className="font-semibold text-jr-texte">{target.numero_compteur}</p><p className="text-xs text-jr-faible">{target.type_compteur === 'EAU' ? 'Eau' : 'Électricité'} · #{target.compteur_id}</p></td>
-                          <td className="px-3 py-3 text-jr-doux"><p>{dateLabel(target.dernier_releve)}</p>{target.dernier_index !== null && target.dernier_index !== undefined && <p className="text-xs">Index : {Number(target.dernier_index).toLocaleString('fr-FR')}</p>}{target.derniere_consommation !== null && target.derniere_consommation !== undefined && <p className="text-xs">Consommation : {Number(target.derniere_consommation).toLocaleString('fr-FR')}</p>}</td>
-                          <td className="px-3 py-3"><div className="flex max-w-60 flex-wrap gap-1.5">{target.anomalie_ouverte && <span className="rounded border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-800">Anomalie non résolue</span>}{target.index_identique_a_verifier && <span className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900">Index identique · à vérifier</span>}{Number(target.nombre_zero_sur_3 || 0) > 0 && <span className="rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900">Zéro sur {target.nombre_zero_sur_3}/3 relevé(s)</span>}{!target.anomalie_ouverte && !target.index_identique_a_verifier && Number(target.nombre_zero_sur_3 || 0) === 0 && <span className="text-xs text-jr-faible">Aucun signal de ces critères</span>}</div><p className="mt-1 max-w-60 text-[10px] text-jr-faible">Signal de sélection uniquement : un contrôle terrain est nécessaire avant toute conclusion.</p></td>
-                          <td className="px-3 py-3"><input aria-label={`Date de visite prévue du contrôle ${target.numero_compteur}`} type="date" value={selected.date_prevue || existingDate || defaultDate} min={selectedCycle?.descente || missionDateMin} max={selectedCycle?.descente || missionDateMax} disabled={!selected.selected || !campaignEditable || !missionDateRangeValid} onChange={(event) => { const value = event.target.value; if (value !== selectedCycle?.descente) { setNotice('Les nouvelles visites terrain sont planifiées au Jour 2. Le Jour 3 est réservé au contrôle et à la finalisation.'); return; } setSelectedTargetId(mapTargetId); setSelection((previous) => ({ ...previous, [target.compteur_id]: { ...previous[target.compteur_id], date_prevue: value } })); }} className="jr-field rounded-md border px-2 py-2 text-xs disabled:opacity-60" /></td>
+                          <td className="px-3 py-3 text-jr-doux">{dateLabel(target.dernier_releve)}</td>
+                          <td className="px-3 py-3"><input aria-label={`Date de visite prévue du contrôle ${target.numero_compteur}`} type="date" value={selected.date_prevue || (existingDateIsAvailable ? existingDate : defaultDate)} min={missionDateMin} max={missionDateMax} disabled={!selected.selected || !campaignEditable || !missionDateRangeValid} onChange={(event) => { const picked = event.target.value; if (jourCycleDe(picked) !== 2) { setError('La date de visite doit être le Jour 2 du cycle. Le Jour 3 est réservé à la finalisation.'); return; } setError(''); setSelectedTargetId(mapTargetId); setSelection((previous) => ({ ...previous, [target.compteur_id]: { ...previous[target.compteur_id], date_prevue: picked } })); }} className="jr-field rounded-md border px-2 py-2 text-xs disabled:opacity-60" /></td>
                           <td className="px-3 py-3"><select aria-label={`Agent pour ${target.numero_compteur}`} value={selected.agent_id || ''} disabled={!selected.selected || !campaignEditable || !agentsPourAffectation.length} onChange={(event) => { setSelectedTargetId(mapTargetId); setSelection((previous) => ({ ...previous, [target.compteur_id]: { ...previous[target.compteur_id], agent_id: event.target.value } })); }} className="jr-field min-w-40 rounded-md border px-2 py-2 text-xs disabled:opacity-60"><option value="">À affecter</option>{agentsPourAffectation.map((agent) => <option key={agent.id} value={agent.id}>{agent.prenom} {agent.nom} · {agent.identifiant}</option>)}</select></td>
-                          <td className="px-3 py-3"><label className="inline-flex items-center gap-2 text-xs font-medium text-jr-doux"><input type="checkbox" checked={Boolean(selected.suivi_periodique)} disabled={!selected.selected || !campaignEditable} onChange={(event) => setSelection((previous) => ({ ...previous, [target.compteur_id]: { ...previous[target.compteur_id], suivi_periodique: event.target.checked } }))} />Répéter</label><textarea aria-label={`Consignes pour ${target.numero_compteur}`} rows={2} maxLength={1000} value={selected.observations || ''} disabled={!selected.selected || !campaignEditable} onChange={(event) => setSelection((previous) => ({ ...previous, [target.compteur_id]: { ...previous[target.compteur_id], observations: event.target.value } }))} placeholder="Consigne facultative" className="jr-field mt-2 min-w-48 rounded-md border px-2 py-2 text-xs disabled:opacity-60" /></td>
+                          <td className="px-3 py-3"><span className="text-xs font-semibold text-jr-faible">Finalisation prévue au Jour 3</span><textarea aria-label={`Consignes pour ${target.numero_compteur}`} rows={2} maxLength={1000} value={selected.observations || ''} disabled={!selected.selected || !campaignEditable} onChange={(event) => setSelection((previous) => ({ ...previous, [target.compteur_id]: { ...previous[target.compteur_id], observations: event.target.value } }))} placeholder="Consigne facultative" className="jr-field mt-2 min-w-48 rounded-md border px-2 py-2 text-xs disabled:opacity-60" /></td>
                           <td className="px-3 py-3"><label className="inline-flex items-center gap-2 text-xs font-medium text-jr-doux"><input type="checkbox" checked={Boolean(selected.selected)} disabled={!canSelect || !campaignEditable || !missionDateRangeValid} onChange={(event) => { if (event.target.checked) setSelectedTargetId(mapTargetId); setSelection((previous) => ({ ...previous, [target.compteur_id]: { ...previous[target.compteur_id], selected: event.target.checked, agent_id: previous[target.compteur_id]?.agent_id || (canRepeat && existingMission?.agent_id ? String(existingMission.agent_id) : ''), date_prevue: previous[target.compteur_id]?.date_prevue || defaultDate, nouvelle_visite: canRepeat } })); }} />{alreadyScheduled ? (canRepeat ? 'Nouvelle visite' : `Déjà ${STATUS[existingStatus]?.label || 'planifié'}`) : 'Ajouter'}</label></td>
                         </tr>
                       );
                     })}
-                    {!targetRows.length && <tr><td colSpan={9} className="px-3 py-10 text-center text-sm text-jr-faible">Aucun abonné actif ne correspond à la recherche.</td></tr>}
+                    {!targetRows.length && <tr><td colSpan={8} className="px-3 py-10 text-center text-sm text-jr-faible">Aucun abonné actif ne correspond à la recherche.</td></tr>}
                   </tbody>
                 </table>
               </div>
               <p className="mt-3 text-xs text-jr-faible">
-                Chaque cycle contient un jour de préparation Web (Jour 1), une journée de descente terrain (Jour 2), puis une journée de vérification et de finalisation (Jour 3). Les nouvelles visites sont programmées uniquement au Jour 2, jusqu’au {dateLabel(lastControlDate)}.
+                Chaque cycle contient un jour de préparation, une journée de descente terrain (Jour 2) et une échéance de finalisation des mêmes dossiers (Jour 3). Les abonnés sont visités au Jour 2 ; le Jour 3 ne constitue pas une seconde tournée.
               </p>
               {!missionDateRangeValid && activeCampaign && (
                 <p role="alert" className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
@@ -2130,11 +2133,11 @@ function ControlesResponsable() {
               </div>
               <div className="mt-4 overflow-x-auto rounded-lg border border-jr-bordure">
                 <table className="min-w-[1650px] w-full text-left text-sm">
-                  <thead className="bg-jr-eau-pale text-[11px] uppercase tracking-wide text-jr-faible"><tr><th className="px-3 py-3">Abonné / compteur</th><th className="px-3 py-3">Adresse / quartier</th><th className="px-3 py-3">Date de visite prévue</th><th className="px-3 py-3">Date limite</th><th className="px-3 py-3">Agent</th><th className="px-3 py-3">Statut</th><th className="px-3 py-3">Suivi 3 jours</th><th className="px-3 py-3">Date de visite réelle</th><th className="px-3 py-3">Date du relevé</th><th className="px-3 py-3">Résultat de la visite</th><th className="px-3 py-3">Enregistrer</th></tr></thead>
+                  <thead className="bg-jr-eau-pale text-[11px] uppercase tracking-wide text-jr-faible"><tr><th className="px-3 py-3">Abonné / compteur</th><th className="px-3 py-3">Adresse / quartier</th><th className="px-3 py-3">Jour 2 — descente prévue</th><th className="px-3 py-3">Jour 3 — finalisation</th><th className="px-3 py-3">Agent</th><th className="px-3 py-3">Statut</th><th className="px-3 py-3">Consignes / finalisation</th><th className="px-3 py-3">Date de visite réelle</th><th className="px-3 py-3">Date du relevé</th><th className="px-3 py-3">Résultat de la visite</th><th className="px-3 py-3">Enregistrer</th></tr></thead>
                   <tbody className="divide-y divide-jr-bordure">
                     {visibleMissions.map((mission) => {
                       const draft = draftFor(mission);
-                      const terminal = ['A_CONTROLER', 'TERMINEE', 'ANNULEE'].includes(mission.statut);
+                      const terminal = ['TERMINEE', 'ANNULEE'].includes(mission.statut);
                       return (
                         <tr
                           key={mission.mission_id}
@@ -2145,12 +2148,12 @@ function ControlesResponsable() {
                           className={`align-top ${String(mission.mission_id) === String(selectedMissionId) ? 'bg-jr-eau-pale/70 outline outline-2 -outline-offset-2 outline-jr-eau' : ''}`}
                         >
                           <td className="px-3 py-3"><p className="font-semibold text-jr-texte">{mission.abonne_prenom} {mission.abonne_nom}</p><p className="mt-0.5 text-xs text-jr-faible">{mission.numero_abonne} · {mission.numero_compteur} · #{mission.compteur_id}</p></td>
-                          <td className="max-w-56 px-3 py-3"><p className="text-jr-doux">{mission.adresse || 'Adresse incomplète'}</p><p className="mt-0.5 text-xs text-jr-faible">{mission.quartier || 'Quartier non renseigné'}</p></td>
-                          <td className="px-3 py-3"><input type="date" aria-label={`Date prévue mission ${mission.mission_id}`} value={draft.date_prevue} min={missionDateMin} max={missionDateMax} disabled={terminal || activeCampaign.statut === 'CLOTUREE' || !missionDateRangeValid} onChange={(event) => patchDraft(mission.mission_id, 'date_prevue', event.target.value)} className="jr-field rounded-md border px-2 py-2 text-xs disabled:opacity-60" />{missionEnRetard(mission) && <span className="mt-1 block text-xs font-semibold text-jr-attention">En retard</span>}</td>
-                          <td className="px-3 py-3 text-xs text-jr-doux">{mission.date_limite ? dateLabel(mission.date_limite) : 'Non renseignée'}</td>
+                          <td className="max-w-56 px-3 py-3"><p className="text-jr-doux">{mission.adresse || 'Adresse incomplète'}</p><p className="mt-0.5 text-xs text-jr-faible"><span className="font-semibold">Fokontany {normaliserNomQuartier(mission.fokontany) || 'non renseigné'}</span>{mission.quartier ? ` · ${mission.quartier}` : ''}</p></td>
+                          <td className="px-3 py-3"><input type="date" aria-label={`Date prévue mission ${mission.mission_id}`} value={draft.date_prevue} min={missionDateMin} max={missionDateMax} disabled={terminal || activeCampaign.statut === 'CLOTUREE' || !missionDateRangeValid} onChange={(event) => { const picked = event.target.value; if (jourCycleDe(picked) !== 2) { setError('La date de descente doit correspondre au Jour 2. Le Jour 3 est réservé à la finalisation.'); return; } setError(''); patchDraft(mission.mission_id, 'date_prevue', picked); }} className="jr-field rounded-md border px-2 py-2 text-xs disabled:opacity-60" />{missionEnRetard(mission) && <span className="mt-1 block text-xs font-semibold text-jr-attention">En retard</span>}</td>
+                          <td className="px-3 py-3 text-xs text-jr-doux">{mission.date_limite ? <><span>{dateLabel(mission.date_limite)}</span><span className="mt-1 block">{mission.date_finalisation_reelle ? `Finalisé le ${dateLabel(mission.date_finalisation_reelle)}` : 'Finalisation en attente'}</span></> : 'Non renseignée'}</td>
                           <td className="px-3 py-3"><select aria-label={`Agent mission ${mission.mission_id}`} value={draft.agent_id} disabled={terminal || activeCampaign.statut === 'CLOTUREE'} onChange={(event) => patchDraft(mission.mission_id, 'agent_id', event.target.value)} className="jr-field min-w-40 rounded-md border px-2 py-2 text-xs disabled:opacity-60"><option value="">À affecter</option>{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.prenom} {agent.nom} · {agent.identifiant}</option>)}</select></td>
                           <td className="px-3 py-3"><select aria-label={`Statut mission ${mission.mission_id}`} value={draft.statut} disabled={terminal || activeCampaign.statut === 'CLOTUREE'} onChange={(event) => patchDraft(mission.mission_id, 'statut', event.target.value)} className="jr-field min-w-40 rounded-md border px-2 py-2 text-xs disabled:opacity-60">{statusSelectValues.map((status) => <option key={status} value={status}>{STATUS[status].label}</option>)}{mission.statut === 'EN_COURS' && <option value="EN_COURS">En cours</option>}</select>{mission.motif_reprogrammation && <p className="mt-1 max-w-44 text-xs text-jr-attention" title={mission.motif_reprogrammation}>{mission.motif_reprogrammation}</p>}</td>
-                          <td className="px-3 py-3"><label className="inline-flex items-center gap-2 text-xs text-jr-doux"><input type="checkbox" checked={Boolean(draft.suivi_periodique)} disabled={terminal || activeCampaign.statut === 'CLOTUREE'} onChange={(event) => patchDraft(mission.mission_id, 'suivi_periodique', event.target.checked)} />Actif</label><textarea aria-label={`Consignes mission ${mission.mission_id}`} rows={2} maxLength={1000} value={draft.observations || ''} disabled={terminal || activeCampaign.statut === 'CLOTUREE'} onChange={(event) => patchDraft(mission.mission_id, 'observations', event.target.value)} placeholder="Consigne facultative" className="jr-field mt-2 min-w-48 rounded-md border px-2 py-2 text-xs disabled:opacity-60" /></td>
+                          <td className="px-3 py-3"><span className="text-xs font-semibold text-jr-faible">Finalisation : {mission.date_limite ? dateLabel(mission.date_limite) : 'à calculer'}</span><textarea aria-label={`Consignes mission ${mission.mission_id}`} rows={2} maxLength={1000} value={draft.observations || ''} disabled={terminal || activeCampaign.statut === 'CLOTUREE'} onChange={(event) => patchDraft(mission.mission_id, 'observations', event.target.value)} placeholder="Consigne facultative" className="jr-field mt-2 min-w-48 rounded-md border px-2 py-2 text-xs disabled:opacity-60" /></td>
                           <td className="px-3 py-3 text-jr-doux">{mission.date_visite_reelle ? dateLabel(mission.date_visite_reelle, { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' }) : 'Visite non encore effectuée'}</td>
                           <td className="px-3 py-3 text-jr-doux">{dateLabel(mission.date_releve_realisee)}</td>
                           <td className="px-3 py-3 text-xs">
@@ -2195,7 +2198,7 @@ function ControlesResponsable() {
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Planning des contrôles</p>
                   <h2 id="preparation-controle-titre" className="mt-1 text-lg font-bold text-jr-titre">Préparer les affectations</h2>
-                  <p className="mt-1 text-sm text-jr-doux">Sélectionnez les Agents actifs et les quartiers à contrôler. Les affectations finales seront confirmées dans la liste des compteurs.</p>
+                  <p className="mt-1 text-sm text-jr-doux">Sélectionnez les Agents actifs et les fokontany à contrôler. Les affectations finales seront confirmées dans la liste des compteurs.</p>
                   {selectedCycle && (
                     <p className="mt-2 rounded-md border border-jr-elec-bordure bg-jr-elec-pale px-2.5 py-1.5 text-xs font-semibold text-jr-titre">
                       Cycle {selectedCycle.numero} · Préparation {dateLabel(selectedCycle.preparation, DATE_COURTE)} · Jour 2 : {dateLabel(selectedCycle.descente, DATE_COURTE)} · Jour 3 : {dateLabel(selectedCycle.finalisation, DATE_COURTE)}
@@ -2212,15 +2215,15 @@ function ControlesResponsable() {
                       <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Étape 1 enregistrée</p>
                       <h3 className="mt-1 font-bold text-jr-titre">Récapitulatif des affectations préparées</h3>
                       <p className="mt-1 text-sm text-jr-doux">
-                        Ces Agents et ces quartiers sont enregistrés pour le planning #{activeCampaign?.id}. Toutes les nouvelles visites sont programmées au Jour 2. Le Jour 3 est réservé au contrôle des relevés transmis et à la finalisation serveur. Les éventuelles missions déjà programmées au Jour 3 dans les anciennes campagnes restent visibles comme données historiques.
+                        Ces Agents et ces quartiers sont enregistrés pour le planning #{activeCampaign?.id}. Les missions créées concernent les abonnés actifs et leurs compteurs actifs : toutes les visites sont prévues au Jour 2 ; le Jour 3 sert à finaliser les dossiers correspondants. L’étape 2 permet d’ajuster les compteurs non encore planifiés.
                       </p>
                       <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
                         {[
                           ["Agents sélectionnés", affectationsPreparees.length],
-                          ["Quartiers sélectionnés", quartiersPreparees.length],
+                          ["Fokontany sélectionnés", quartiersPreparees.length],
                           ["Missions de compteurs enregistrées", missionsDuCycle.length],
-                          ["Missions du Jour 2", missionsDuCycle.filter((mission) => dateInput(mission.date_prevue) === preparationModalCycle.descente).length],
-                          ["Missions du Jour 3", missionsDuCycle.filter((mission) => dateInput(mission.date_prevue) === preparationModalCycle.finalisation).length],
+                          ["Visites prévues au Jour 2", missionsDuCycle.filter((mission) => dateInput(mission.date_prevue) === preparationModalCycle.descente).length],
+                          ["Dossiers à finaliser au Jour 3", missionsDuCycle.filter((mission) => dateInput(mission.date_limite) === preparationModalCycle.finalisation).length],
                           ["Abonnés couverts", new Set(missionsDuCycle.map((mission) => mission.abonne_id)).size],
                         ].map(([label, valeur]) => (
                           <div key={label} className="rounded-md border border-jr-bordure bg-jr-surface p-3">
@@ -2234,7 +2237,7 @@ function ControlesResponsable() {
                     <div className="overflow-x-auto rounded-md border border-jr-bordure">
                       <table className="min-w-[780px] w-full text-left text-sm">
                         <thead className="bg-jr-eau-pale text-[11px] uppercase tracking-wide text-jr-faible">
-                          <tr><th className="px-3 py-2.5">Agent</th><th className="px-3 py-2.5">Identifiant</th><th className="px-3 py-2.5">Statut</th><th className="px-3 py-2.5">Quartiers attribués</th><th className="px-3 py-2.5">Date de descente (Jour 2)</th></tr>
+                          <tr><th className="px-3 py-2.5">Agent</th><th className="px-3 py-2.5">Identifiant</th><th className="px-3 py-2.5">Statut</th><th className="px-3 py-2.5">Fokontany attribués</th><th className="px-3 py-2.5">Dates de descente</th></tr>
                         </thead>
                         <tbody className="divide-y divide-jr-bordure">
                           {affectationsPreparees.map((agent) => (
@@ -2245,13 +2248,13 @@ function ControlesResponsable() {
                               <td className="px-3 py-2.5">
                                 <span className="flex flex-wrap gap-1">
                                   {agent.quartiers.map((quartier) => (
-                                    <span key={quartier || '__none__'} className="rounded-full border border-jr-bordure bg-jr-surface px-2 py-0.5 text-xs text-jr-doux">{quartier || 'Quartier non renseigné'}</span>
+                                    <span key={quartier || '__none__'} className="rounded-full border border-jr-bordure bg-jr-surface px-2 py-0.5 text-xs text-jr-doux">{quartier || 'Fokontany non renseigné'}</span>
                                   ))}
                                 </span>
                               </td>
                               <td className="px-3 py-2.5 text-xs text-jr-doux">
                                 <span className="block">Jour 2 · {dateLabel(preparationModalCycle.descente, { day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
-                                <span className="block text-xs text-jr-faible">Jour 3 : contrôle · {dateLabel(preparationModalCycle.finalisation, { day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
+                                <span className="block">Jour 3 · {dateLabel(preparationModalCycle.finalisation, { day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
                               </td>
                             </tr>
                           ))}
@@ -2324,12 +2327,12 @@ function ControlesResponsable() {
                   </fieldset>
 
                   <fieldset className="rounded-lg border border-jr-bordure p-4">
-                    <legend className="px-1 text-sm font-semibold text-jr-titre">2. Quartiers à contrôler</legend>
+                    <legend className="px-1 text-sm font-semibold text-jr-titre">2. Fokontany à contrôler</legend>
                     <div className="mt-2 flex flex-wrap gap-3">
-                      <button type="button" onClick={() => setQuartiersPreparationDraft([])} className="text-xs font-semibold text-jr-lien underline underline-offset-2">Tous les quartiers</button>
+                      <button type="button" onClick={() => setQuartiersPreparationDraft([])} className="text-xs font-semibold text-jr-lien underline underline-offset-2">Tous les fokontany</button>
                       <button type="button" onClick={() => setQuartiersPreparationDraft([...quartiersDisponiblesModal])} disabled={!quartiersDisponiblesModal.length} className="text-xs font-semibold text-jr-lien underline underline-offset-2 disabled:opacity-50">Tout sélectionner</button>
                     </div>
-                    <p className="mt-2 text-xs text-jr-faible">Par défaut, tous les quartiers sont inclus. Décochez uniquement ceux que vous souhaitez exclure.</p>
+                    <p className="mt-2 text-xs text-jr-faible">Par défaut, tous les fokontany enregistrés sur les fiches des abonnés sont inclus. Décochez uniquement ceux que vous souhaitez exclure.</p>
                     <div className="mt-3 grid max-h-64 gap-1 overflow-y-auto sm:grid-cols-2">
                       {quarters.map((quartier) => (
                         <label key={quartier} className="flex min-w-0 items-center gap-2 rounded-md p-2 text-sm hover:bg-jr-eau-pale">
@@ -2337,22 +2340,22 @@ function ControlesResponsable() {
                           <span className="truncate text-jr-doux">{quartier}</span>
                         </label>
                       ))}
-                      {targets.some((target) => !target.quartier) && (
+                      {targets.some((target) => !fokontanyAbonne(target)) && (
                         <label className="flex items-center gap-2 rounded-md p-2 text-sm hover:bg-jr-eau-pale">
                           <input type="checkbox" checked={quartiersPreparationDraft.length === 0 || quartiersPreparationDraft.includes('__none__')} onChange={(event) => basculerQuartierPreparation('__none__', event.target.checked)} />
-                          <span className="text-jr-doux">Quartier non renseigné</span>
+                          <span className="text-jr-doux">Fokontany non renseigné</span>
                         </label>
                       )}
-                      {!quartiersDisponiblesModal.length && <p className="py-3 text-sm text-jr-faible">Aucun quartier n’est disponible pour ce mois.</p>}
+                      {!quartiersDisponiblesModal.length && <p className="py-3 text-sm text-jr-faible">Aucun fokontany n’est disponible pour ce mois.</p>}
                     </div>
                     <p className="mt-3 text-xs text-jr-faible">La sélection filtre la liste des compteurs. Pour chaque compteur retenu, l’Agent responsable sera confirmé dans le formulaire principal.</p>
                   </fieldset>
                 </div>
 
                 <fieldset className="rounded-lg border border-jr-bordure p-4">
-                  <legend className="px-1 text-sm font-semibold text-jr-titre">3. Répartition Agent → Quartier</legend>
+                  <legend className="px-1 text-sm font-semibold text-jr-titre">3. Répartition Agent → Fokontany</legend>
                   <p className="mt-1 text-xs text-jr-faible">
-                    Chaque quartier est attribué à un seul Agent : tous ses abonnés actifs et tous leurs compteurs actifs lui seront affectés. Cochez pour changer de responsable.
+                    Chaque fokontany est attribué à un seul Agent : tous ses abonnés actifs et tous leurs compteurs actifs lui seront affectés. Cochez pour changer de responsable.
                   </p>
                   {agentsPreparationDraft.length ? (
                     <div className="mt-3 space-y-2">
@@ -2370,7 +2373,7 @@ function ControlesResponsable() {
                                 return (
                                   <label key={quartier} className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold ${attribue ? 'border-jr-eau bg-jr-eau-pale text-jr-lien' : 'border-jr-bordure text-jr-faible'}`}>
                                     <input type="checkbox" checked={attribue} onChange={(event) => basculerQuartierPourAgent(cle, quartier, event.target.checked)} />
-                                    {quartier === '__none__' ? 'Quartier non renseigné' : quartier}
+                                    {quartier === '__none__' ? 'Fokontany non renseigné' : quartier}
                                   </label>
                                 );
                               })}
@@ -2414,7 +2417,7 @@ function ControlesResponsable() {
                     <div className="rounded-md border border-jr-bordure bg-jr-eau-pale/50 p-4">
                       <h3 className="font-semibold text-jr-titre">Jour 1 · Préparation et affectation des missions</h3>
                       <p className="mt-1 text-sm text-jr-doux">
-                        Date de préparation : {dateLabel(selectedCycle?.preparation || selectedPlanningDay.date, { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })}. Aucune descente n’a lieu ce jour : les visites sont prévues le {dateLabel(selectedCycle?.descente)} (Jour 2), puis les relevés sont contrôlés et finalisés le {dateLabel(selectedCycle?.finalisation)} (Jour 3).
+                        Date de préparation : {dateLabel(selectedCycle?.preparation || selectedPlanningDay.date, { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' })}. Les visites terrain des abonnés affectés ont lieu le {dateLabel(selectedCycle?.descente)} (Jour 2). Le {dateLabel(selectedCycle?.finalisation)} (Jour 3) sert à vérifier et finaliser ces mêmes dossiers.
                       </p>
                       <p className="mt-1 text-sm text-jr-doux">
                         Responsable : {[activeCampaign.responsable_prenom, activeCampaign.responsable_nom].filter(Boolean).join(' ') || `Utilisateur #${activeCampaign.created_by || '—'}`}
@@ -2424,8 +2427,8 @@ function ControlesResponsable() {
 
                     <section className="overflow-hidden rounded-lg border border-jr-bordure bg-jr-surface">
                       <div className="border-b border-jr-bordure px-4 py-3">
-                        <h3 className="font-semibold text-jr-titre">Liste des Agents et quartiers affectés</h3>
-                        <p className="mt-0.5 text-sm text-jr-faible">Une ligne par affectation enregistrée, classée par Agent puis par quartier.</p>
+                        <h3 className="font-semibold text-jr-titre">Liste des Agents et fokontany affectés</h3>
+                        <p className="mt-0.5 text-sm text-jr-faible">Une ligne par affectation enregistrée, classée par Agent puis par fokontany.</p>
                       </div>
                       {lignesAffectationsPreparees.length ? (
                         <div className="overflow-x-auto">
@@ -2476,12 +2479,12 @@ function ControlesResponsable() {
                 <div className="overflow-x-auto rounded-md border border-jr-bordure">
                   <table className="min-w-[1180px] w-full text-left text-sm">
                     <thead className="bg-jr-eau-pale text-[11px] uppercase tracking-wide text-jr-faible">
-                      <tr><th className="px-3 py-3">Agent / quartier</th><th className="px-3 py-3">Abonné / compteur</th><th className="px-3 py-3">Date prévue</th><th className="px-3 py-3">Date réelle</th><th className="px-3 py-3">État</th><th className="px-3 py-3">Index ancien → nouveau</th><th className="px-3 py-3">Résultat</th><th className="px-3 py-3">Observation / motif</th><th className="px-3 py-3">Transmission</th></tr>
+                      <tr><th className="px-3 py-3">Agent / fokontany</th><th className="px-3 py-3">Abonné / compteur</th><th className="px-3 py-3">Date prévue</th><th className="px-3 py-3">Date réelle</th><th className="px-3 py-3">État</th><th className="px-3 py-3">Index ancien → nouveau</th><th className="px-3 py-3">Résultat</th><th className="px-3 py-3">Observation / motif</th><th className="px-3 py-3">Transmission</th></tr>
                     </thead>
                     <tbody className="divide-y divide-jr-bordure">
                       {missionsDetailJour.map((mission) => (
                         <tr key={mission.mission_id} className="align-top">
-                          <td className="px-3 py-3"><p className="font-semibold text-jr-texte">{[mission.agent_prenom, mission.agent_nom].filter(Boolean).join(' ') || 'Agent non affecté'}</p><p className="mt-1 text-xs text-jr-faible">{mission.agent_identifiant || `Agent #${mission.agent_id || '—'}`} · {mission.quartier || 'Quartier non renseigné'}</p></td>
+                          <td className="px-3 py-3"><p className="font-semibold text-jr-texte">{[mission.agent_prenom, mission.agent_nom].filter(Boolean).join(' ') || 'Agent non affecté'}</p><p className="mt-1 text-xs text-jr-faible">{mission.agent_identifiant || `Agent #${mission.agent_id || '—'}`} · {normaliserNomQuartier(mission.fokontany) || 'Fokontany non renseigné'}</p></td>
                           <td className="px-3 py-3"><p className="font-semibold text-jr-texte">{[mission.abonne_prenom, mission.abonne_nom].filter(Boolean).join(' ') || 'Abonné'}</p><p className="mt-1 text-xs text-jr-faible">{mission.numero_abonne} · {mission.numero_compteur} · {mission.type_compteur === 'EAU' ? 'Eau' : 'Électricité'}</p><p className="mt-1 text-xs text-jr-faible">{mission.adresse || 'Adresse non renseignée'}</p></td>
                           <td className="px-3 py-3 text-jr-doux">{dateLabel(mission.date_prevue, { day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
                           <td className="px-3 py-3 text-jr-doux">{mission.date_visite_reelle ? dateLabel(mission.date_visite_reelle, { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'Non effectuée'}</td>

@@ -21,6 +21,7 @@ const UsersPage = lazy(() => import('./pages/admin/UsersPage.jsx'));
 const AbonnesPage = lazy(() => import('./pages/admin/AbonnesPage.jsx'));
 const CompteursPage = lazy(() => import('./pages/admin/CompteursPage.jsx'));
 const RelevesPage = lazy(() => import('./pages/admin/RelevesPage.jsx'));
+const AdminRelevesPage = lazy(() => import('./pages/admin/AdminRelevesPage.jsx'));
 const AnomaliesPage = lazy(() => import('./pages/admin/AnomaliesPage.jsx'));
 const ComparaisonPage = lazy(() => import('./pages/admin/ComparaisonPage.jsx'));
 const NotificationsPage = lazy(() => import('./pages/admin/NotificationsPage.jsx'));
@@ -203,7 +204,7 @@ function App() {
             path="/dashboard/admin/releves"
             element={
               <ProtectedRoute role="ADMINISTRATEUR">
-                <Navigate to="/dashboard/admin" replace />
+                <AdminRelevesPage />
               </ProtectedRoute>
             }
           />

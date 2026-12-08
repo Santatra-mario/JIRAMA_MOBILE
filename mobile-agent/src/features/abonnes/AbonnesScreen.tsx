@@ -292,7 +292,7 @@ export default function AbonnesScreen() {
               'Nom non renseigné'
             }
             subtitle={`N° abonné ${item.numero_abonne || '—'}`}
-            badge={item.statut}
+            badge={item.statut || undefined}
             onPress={() =>
               setExpandedId(
                 expandedId === item.id ? null : item.id,

@@ -444,7 +444,7 @@ export default function NotificationsScreen({
             key={String(item.id)}
             title={item.sujet || item.type || 'Notification'}
             subtitle={formatDate(item.created_at || item.date_envoi)}
-            badge={item.statut}
+            badge={item.statut || undefined}
           >
             <Text style={styles.message}>
               {item.message || 'Aucun message.'}

@@ -1,3 +1,4 @@
+
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -7,15 +8,17 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   View,
   useWindowDimensions,
 } from 'react-native';
+
+import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
+
 import { useAuth } from '../../auth/AuthContext';
-import { COLORS } from '../../theme/colors';
 
 type LoginScreenProps = {
   offlineWarning?: string | null;
@@ -24,34 +27,54 @@ type LoginScreenProps = {
 export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
   const { signIn } = useAuth();
   const { width, height } = useWindowDimensions();
-  const isWide = width >= 700;
-  const compactHeight = height < 700;
+
   const [identifiant, setIdentifiant] = useState('');
   const [motDePasse, setMotDePasse] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [focusedField, setFocusedField] = useState<
+    'identifiant' | 'password' | null
+  >(null);
+
   const entrance = useRef(new Animated.Value(0)).current;
+  const logoScale = useRef(new Animated.Value(0.85)).current;
+
+  const isWide = width >= 700;
+  const compactHeight = height < 720;
 
   useEffect(() => {
-    Animated.timing(entrance, {
-      toValue: 1,
-      duration: 420,
-      useNativeDriver: true,
-    }).start();
-  }, [entrance]);
+    Animated.parallel([
+      Animated.timing(entrance, {
+        toValue: 1,
+        duration: 650,
+        useNativeDriver: true,
+      }),
+      Animated.spring(logoScale, {
+        toValue: 1,
+        friction: 6,
+        tension: 45,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [entrance, logoScale]);
 
   const submit = async () => {
-    setError('');
-    if (!identifiant.trim() || !motDePasse) {
-      setError('Veuillez renseigner votre identifiant et votre mot de passe.');
-      return;
-    }
     if (loading) return;
 
+    setError('');
+
+    if (!identifiant.trim() || !motDePasse) {
+      setError(
+        'Veuillez renseigner votre identifiant et votre mot de passe.',
+      );
+      return;
+    }
+
     setLoading(true);
+
     try {
-      // Authentification existante : aucune nouvelle API ni aucun compte fictif.
+      // Conservation de l'authentification existante.
       await signIn(identifiant.trim(), motDePasse);
     } catch (caughtError: unknown) {
       setError(
@@ -66,7 +89,9 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
 
   return (
     <View style={styles.screen}>
-      <StatusBar barStyle="light-content" />
+      {/* Barre de statut Expo : texte et icônes en blanc */}
+      <StatusBar style="light" />
+
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -75,15 +100,27 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
           contentContainerStyle={[
             styles.scroll,
             isWide && styles.scrollWide,
-            compactHeight && styles.scrollCompact,
           ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={[styles.leftPanel, isWide && styles.leftPanelWide]}>
-            <View style={styles.decorCircleOne} />
-            <View style={styles.decorCircleTwo} />
-            <View style={styles.brandRow}>
+          {/* HEADER ET IDENTITÉ JIRAMA */}
+          <View
+            style={[
+              styles.header,
+              isWide && styles.headerWide,
+              compactHeight && styles.headerCompact,
+            ]}
+          >
+            <View style={styles.circleOne} />
+            <View style={styles.circleTwo} />
+
+            <Animated.View
+              style={[
+                styles.brandContainer,
+                { transform: [{ scale: logoScale }] },
+              ]}
+            >
               <View style={styles.logoFrame}>
                 <Image
                   source={require('../../../assets/jirama-logo.png')}
@@ -91,138 +128,310 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
                   resizeMode="contain"
                 />
               </View>
-              <View style={styles.brandTextBlock}>
-                <Text style={styles.brand}>JIRAMA</Text>
-                <Text style={styles.brandSub}>JIRO SY RANO MALAGASY</Text>
+
+              <View>
+                <Text style={styles.brandTitle}>JIRAMA</Text>
+                <Text style={styles.brandSubtitle}>
+                  JIRO SY RANO MALAGASY
+                </Text>
               </View>
-            </View>
+            </Animated.View>
 
-            <View style={styles.heroCopy}>
-              <Text style={styles.eyebrow}>ESPACE PROFESSIONNEL · ANTSIRABE</Text>
-              <Text style={[styles.heroTitle, compactHeight && styles.heroTitleCompact]}>
-                Le suivi terrain, simplement.
+            <Animated.View
+              style={[
+                styles.headerContent,
+                {
+                  opacity: entrance,
+                  transform: [
+                    {
+                      translateY: entrance.interpolate({
+                        inputRange: [0, 1],
+                        outputRange: [18, 0],
+                      }),
+                    },
+                  ],
+                },
+              ]}
+            >
+              <View style={styles.badge}>
+                <View style={styles.onlineDot} />
+                <Text style={styles.badgeText}>ESPACE AGENT</Text>
+              </View>
+
+              <Text style={styles.headerTitle}>
+                Votre travail{'\n'}
+                <Text style={styles.headerHighlight}>
+                  sur le terrain.
+                </Text>
               </Text>
-              <Text style={styles.heroText}>
-                Consultez les missions affectées, vérifiez les compteurs et transmettez les relevés depuis votre espace Agent.
+
+              <Text style={styles.headerDescription}>
+                Retrouvez vos missions, effectuez les relevés
+                et transmettez vos données en toute simplicité.
               </Text>
-            </View>
 
-            <View style={styles.heroPills}>
-              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>📟</Text><Text style={styles.heroPillText}>Relevés</Text></View>
-              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>🎯</Text><Text style={styles.heroPillText}>Missions</Text></View>
-              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>🔎</Text><Text style={styles.heroPillText}>Contrôles</Text></View>
-            </View>
+              <View style={styles.features}>
+                <View style={styles.featureItem}>
+                  <Ionicons
+                    name="speedometer-outline"
+                    size={17}
+                    color="#8BE2F0"
+                  />
+                  <Text style={styles.featureText}>Relevés</Text>
+                </View>
 
-            <View style={styles.accessLine}>
-              <View style={styles.accessDot} />
-              <Text style={styles.accessText}>Accès réservé aux Agents autorisés</Text>
-            </View>
+                <View style={styles.featureItem}>
+                  <Ionicons
+                    name="clipboard-outline"
+                    size={17}
+                    color="#8BE2F0"
+                  />
+                  <Text style={styles.featureText}>Missions</Text>
+                </View>
+
+                <View style={styles.featureItem}>
+                  <Ionicons
+                    name="shield-checkmark-outline"
+                    size={17}
+                    color="#8BE2F0"
+                  />
+                  <Text style={styles.featureText}>Contrôles</Text>
+                </View>
+              </View>
+            </Animated.View>
           </View>
 
+          {/* FORMULAIRE DE CONNEXION */}
           <Animated.View
             style={[
-              styles.formPanel,
-              isWide && styles.formPanelWide,
+              styles.formCard,
+              isWide && styles.formCardWide,
               {
                 opacity: entrance,
-                transform: [{ translateY: entrance.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }],
+                transform: [
+                  {
+                    translateY: entrance.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [30, 0],
+                    }),
+                  },
+                ],
               },
             ]}
           >
-            <View style={styles.formHeadingRow}>
+            <View style={styles.formTop}>
               <View>
                 <Text style={styles.formEyebrow}>BIENVENUE</Text>
-                <Text style={styles.formTitle}>Connexion Agent</Text>
-                <Text style={styles.formSubtitle}>Utilisez vos identifiants habituels.</Text>
+                <Text style={styles.formTitle}>Connexion</Text>
+                <Text style={styles.formSubtitle}>
+                  Connectez-vous à votre espace Agent.
+                </Text>
               </View>
-              <View style={styles.lockIcon}><Text style={styles.lockEmoji}>🔐</Text></View>
+
+              <View style={styles.formIcon}>
+                <Ionicons
+                  name="person-circle-outline"
+                  size={31}
+                  color="#087CA8"
+                />
+              </View>
             </View>
 
+            {/* AVERTISSEMENT SERVEUR */}
             {!!offlineWarning && (
               <View style={styles.warningBox}>
-                <Text style={styles.warningTitle}>⚠️ Serveur momentanément inaccessible</Text>
-                <Text style={styles.warningText}>{offlineWarning}</Text>
+                <Ionicons
+                  name="cloud-offline-outline"
+                  size={20}
+                  color="#A76512"
+                />
+
+                <View style={styles.messageContent}>
+                  <Text style={styles.warningTitle}>
+                    Serveur momentanément inaccessible
+                  </Text>
+                  <Text style={styles.warningText}>
+                    {offlineWarning}
+                  </Text>
+                </View>
               </View>
             )}
 
-            <Text style={styles.label}>Identifiant ou adresse e-mail</Text>
-            <TextInput
-              value={identifiant}
-              onChangeText={(value) => { setIdentifiant(value); setError(''); }}
-              placeholder="Votre identifiant Agent"
-              placeholderTextColor={COLORS.muted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="username"
-              textContentType="username"
-              returnKeyType="next"
-              editable={!loading}
-              style={styles.input}
-              accessibilityLabel="Identifiant Agent"
-            />
+            {/* IDENTIFIANT */}
+            <Text style={styles.label}>
+              Identifiant ou adresse e-mail
+            </Text>
 
-            <Text style={[styles.label, styles.passwordLabel]}>Mot de passe</Text>
-            <View style={styles.passwordWrap}>
+            <View
+              style={[
+                styles.inputContainer,
+                focusedField === 'identifiant' && styles.inputFocused,
+              ]}
+            >
+              <Ionicons
+                name="person-outline"
+                size={20}
+                color={
+                  focusedField === 'identifiant' ? '#087CA8' : '#8A9AA8'
+                }
+              />
+
+              <TextInput
+                value={identifiant}
+                onChangeText={(value) => {
+                  setIdentifiant(value);
+                  setError('');
+                }}
+                onFocus={() => setFocusedField('identifiant')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="Votre identifiant Agent"
+                placeholderTextColor="#9BAAB6"
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="username"
+                textContentType="username"
+                returnKeyType="next"
+                editable={!loading}
+                style={styles.input}
+                accessibilityLabel="Identifiant Agent"
+              />
+            </View>
+
+            {/* MOT DE PASSE */}
+            <Text style={styles.label}>Mot de passe</Text>
+
+            <View
+              style={[
+                styles.inputContainer,
+                focusedField === 'password' && styles.inputFocused,
+              ]}
+            >
+              <Ionicons
+                name="lock-closed-outline"
+                size={19}
+                color={
+                  focusedField === 'password' ? '#087CA8' : '#8A9AA8'
+                }
+              />
+
               <TextInput
                 value={motDePasse}
-                onChangeText={(value) => { setMotDePasse(value); setError(''); }}
+                onChangeText={(value) => {
+                  setMotDePasse(value);
+                  setError('');
+                }}
+                onFocus={() => setFocusedField('password')}
+                onBlur={() => setFocusedField(null)}
                 placeholder="Votre mot de passe"
-                placeholderTextColor={COLORS.muted}
+                placeholderTextColor="#9BAAB6"
                 secureTextEntry={!showPassword}
                 autoCapitalize="none"
                 autoCorrect={false}
-                autoComplete="password"
+                autoComplete="current-password"
                 textContentType="password"
                 returnKeyType="go"
                 onSubmitEditing={submit}
                 editable={!loading}
-                style={styles.passwordInput}
+                style={styles.input}
                 accessibilityLabel="Mot de passe"
               />
+
               <Pressable
                 onPress={() => setShowPassword((visible) => !visible)}
-                style={styles.showButton}
+                disabled={loading}
+                style={styles.eyeButton}
                 accessibilityRole="button"
-                accessibilityLabel={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                accessibilityLabel={
+                  showPassword
+                    ? 'Masquer le mot de passe'
+                    : 'Afficher le mot de passe'
+                }
               >
-                <Text style={styles.showText}>{showPassword ? 'Masquer' : 'Afficher'}</Text>
+                <Ionicons
+                  name={
+                    showPassword ? 'eye-off-outline' : 'eye-outline'
+                  }
+                  size={21}
+                  color="#718595"
+                />
               </Pressable>
             </View>
 
+            {/* MESSAGE D'ERREUR */}
             {!!error && (
               <View style={styles.errorBox} accessibilityRole="alert">
-                <Text style={styles.errorTitle}>Connexion impossible</Text>
-                <Text style={styles.errorText}>{error}</Text>
+                <Ionicons
+                  name="alert-circle-outline"
+                  size={20}
+                  color="#C33E4B"
+                />
+
+                <View style={styles.messageContent}>
+                  <Text style={styles.errorTitle}>
+                    Connexion impossible
+                  </Text>
+                  <Text style={styles.errorText}>{error}</Text>
+                </View>
               </View>
             )}
 
+            {/* BOUTON DE CONNEXION */}
             <Pressable
               onPress={submit}
               disabled={loading}
               style={({ pressed }) => [
-                styles.submit,
+                styles.submitButton,
                 pressed && !loading && styles.submitPressed,
                 loading && styles.submitDisabled,
               ]}
               accessibilityRole="button"
+              accessibilityLabel="Se connecter"
             >
               {loading ? (
-                <ActivityIndicator color="#FFFFFF" />
+                <View style={styles.loadingRow}>
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                  <Text style={styles.submitText}>
+                    Connexion en cours...
+                  </Text>
+                </View>
               ) : (
-                <Text style={styles.submitText}>Se connecter  →</Text>
+                <View style={styles.loadingRow}>
+                  <Text style={styles.submitText}>Se connecter</Text>
+                  <Ionicons
+                    name="arrow-forward"
+                    size={20}
+                    color="#FFFFFF"
+                  />
+                </View>
               )}
             </Pressable>
 
-            <View style={styles.securityRow}>
-              <Text style={styles.securityEmoji}>🛡️</Text>
-              <Text style={styles.securityText}>Connexion sécurisée · Session Agent</Text>
+            {/* SÉCURITÉ */}
+            <View style={styles.securityContainer}>
+              <Ionicons
+                name="shield-checkmark-outline"
+                size={17}
+                color="#159B78"
+              />
+              <Text style={styles.securityText}>
+                Connexion sécurisée · Session Agent
+              </Text>
             </View>
           </Animated.View>
 
+          {/* FOOTER */}
           <View style={styles.footer}>
-            <Text style={styles.footerBrand}>JIRAMA · Jiro sy Rano Malagasy</Text>
-            <Text style={styles.footerText}>Assistance clientèle : 547 · service-client@jirama.mg</Text>
-            <Text style={styles.footerText}>149, rue Rainandriamampandry · Antananarivo · Madagascar</Text>
+            <Text style={styles.footerBrand}>
+              JIRAMA · Jiro sy Rano Malagasy
+            </Text>
+
+            <Text style={styles.footerText}>
+              Espace professionnel réservé aux agents autorisés.
+            </Text>
+
+            <Text style={styles.footerVersion}>
+              APPLICATION MOBILE AGENT
+            </Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -231,62 +440,410 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
 }
 
 const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  screen: { flex: 1, backgroundColor: COLORS.navy },
-  scroll: { flexGrow: 1, paddingBottom: 18 },
-  scrollWide: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', justifyContent: 'center', paddingHorizontal: 30, paddingTop: 24 },
-  scrollCompact: { paddingBottom: 12 },
-  leftPanel: { minHeight: 255, paddingHorizontal: 22, paddingTop: 27, paddingBottom: 20, backgroundColor: COLORS.navy, overflow: 'hidden' },
-  leftPanelWide: { width: '46%', minHeight: 520, maxWidth: 560, borderTopLeftRadius: 22, borderBottomLeftRadius: 22, justifyContent: 'space-between', paddingHorizontal: 30, paddingVertical: 32 },
-  decorCircleOne: { position: 'absolute', width: 260, height: 260, borderRadius: 130, borderWidth: 1, borderColor: 'rgba(189,234,240,0.13)', right: -110, top: -115 },
-  decorCircleTwo: { position: 'absolute', width: 180, height: 180, borderRadius: 90, borderWidth: 1, borderColor: 'rgba(189,234,240,0.10)', right: -58, bottom: -95 },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  logoFrame: { width: 54, height: 54, borderRadius: 15, backgroundColor: '#FFFFFF', padding: 6, alignItems: 'center', justifyContent: 'center' },
-  logo: { width: 42, height: 42 },
-  brandTextBlock: { justifyContent: 'center' },
-  brand: { color: '#FFFFFF', fontSize: 23, fontWeight: '900', letterSpacing: 1.2 },
-  brandSub: { color: '#BBD8E8', fontSize: 9, fontWeight: '800', letterSpacing: 1.1, marginTop: 2 },
-  heroCopy: { marginTop: 25, maxWidth: 460 },
-  eyebrow: { color: '#83D9E7', fontSize: 9, fontWeight: '900', letterSpacing: 1.5 },
-  heroTitle: { color: '#FFFFFF', fontSize: 29, lineHeight: 35, fontWeight: '900', marginTop: 9 },
-  heroTitleCompact: { fontSize: 25, lineHeight: 30 },
-  heroText: { color: '#D1E1EA', fontSize: 13, lineHeight: 20, marginTop: 9 },
-  heroPills: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 18 },
-  heroPill: { minHeight: 31, paddingHorizontal: 10, borderRadius: 18, borderWidth: 1, borderColor: '#315A73', backgroundColor: '#123D5E', flexDirection: 'row', alignItems: 'center', gap: 5 },
-  heroPillEmoji: { fontSize: 12 },
-  heroPillText: { color: '#E4F2F7', fontSize: 10, fontWeight: '800' },
-  accessLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 22 },
-  accessDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#40D6A5' },
-  accessText: { color: '#D2E9F1', fontSize: 10, fontWeight: '700' },
-  formPanel: { backgroundColor: COLORS.surface, marginHorizontal: 14, marginTop: 14, borderRadius: 20, paddingHorizontal: 20, paddingVertical: 22, borderWidth: 1, borderColor: COLORS.border, shadowColor: '#001C32', shadowOpacity: 0.13, shadowRadius: 18, shadowOffset: { width: 0, height: 7 }, elevation: 5 },
-  formPanelWide: { width: '46%', maxWidth: 560, minHeight: 520, marginHorizontal: 0, marginTop: 0, borderTopLeftRadius: 0, borderBottomLeftRadius: 0, justifyContent: 'center', paddingHorizontal: 32 },
-  formHeadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 22 },
-  formEyebrow: { color: COLORS.blue, fontSize: 9, fontWeight: '900', letterSpacing: 1.2 },
-  formTitle: { color: COLORS.text, fontSize: 24, fontWeight: '900', marginTop: 3 },
-  formSubtitle: { color: COLORS.muted, fontSize: 12, marginTop: 5 },
-  lockIcon: { width: 46, height: 46, borderRadius: 14, backgroundColor: COLORS.blueLight, alignItems: 'center', justifyContent: 'center' },
-  lockEmoji: { fontSize: 21 },
-  warningBox: { backgroundColor: COLORS.warningBg, borderColor: '#F0D7A5', borderWidth: 1, borderRadius: 12, padding: 11, marginBottom: 16 },
-  warningTitle: { color: COLORS.warning, fontWeight: '900', fontSize: 11 },
-  warningText: { color: COLORS.text, fontSize: 11, lineHeight: 17, marginTop: 4 },
-  label: { color: COLORS.text, fontSize: 12, fontWeight: '800', marginBottom: 7 },
-  input: { minHeight: 50, borderRadius: 11, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surfaceAlt, paddingHorizontal: 13, color: COLORS.text, fontSize: 14 },
-  passwordLabel: { marginTop: 16 },
-  passwordWrap: { minHeight: 50, flexDirection: 'row', alignItems: 'center', borderRadius: 11, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.surfaceAlt },
-  passwordInput: { flex: 1, paddingHorizontal: 13, paddingVertical: 11, color: COLORS.text, fontSize: 14 },
-  showButton: { paddingHorizontal: 12, paddingVertical: 12 },
-  showText: { color: COLORS.blue, fontSize: 11, fontWeight: '900' },
-  errorBox: { backgroundColor: COLORS.dangerBg, borderColor: '#F1BFC5', borderWidth: 1, borderRadius: 11, padding: 11, marginTop: 14 },
-  errorTitle: { color: COLORS.danger, fontWeight: '900', fontSize: 11 },
-  errorText: { color: '#81333A', fontSize: 11, lineHeight: 17, marginTop: 4 },
-  submit: { minHeight: 52, marginTop: 20, borderRadius: 12, backgroundColor: COLORS.blue, alignItems: 'center', justifyContent: 'center', shadowColor: COLORS.navy, shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
-  submitPressed: { opacity: 0.88, transform: [{ scale: 0.99 }] },
-  submitDisabled: { opacity: 0.62 },
-  submitText: { color: '#FFFFFF', fontSize: 14, fontWeight: '900' },
-  securityRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 15 },
-  securityEmoji: { fontSize: 12 },
-  securityText: { color: COLORS.muted, fontSize: 10, fontWeight: '700' },
-  footer: { alignItems: 'center', paddingHorizontal: 12, paddingTop: 17, paddingBottom: 8 },
-  footerBrand: { color: '#FFFFFF', fontSize: 10, fontWeight: '900' },
-  footerText: { color: '#C4D8E4', fontSize: 8, textAlign: 'center', marginTop: 4 },
+  flex: {
+    flex: 1,
+  },
+
+  screen: {
+    flex: 1,
+    backgroundColor: '#F2F6FA',
+  },
+
+  scroll: {
+    flexGrow: 1,
+    paddingBottom: 20,
+  },
+
+  scrollWide: {
+    alignItems: 'center',
+    paddingTop: 35,
+  },
+
+  /* HEADER */
+
+  header: {
+    backgroundColor: '#06243B',
+    minHeight: 285,
+    paddingHorizontal: 25,
+    paddingTop: 30,
+    paddingBottom: 65,
+    overflow: 'hidden',
+  },
+
+  headerCompact: {
+    paddingTop: 22,
+    paddingBottom: 55,
+  },
+
+  headerWide: {
+    width: '100%',
+    maxWidth: 1100,
+    borderRadius: 22,
+    paddingHorizontal: 45,
+  },
+
+  circleOne: {
+    position: 'absolute',
+    width: 260,
+    height: 260,
+    borderRadius: 130,
+    borderWidth: 1,
+    borderColor: 'rgba(130,220,240,0.13)',
+    right: -110,
+    top: -120,
+  },
+
+  circleTwo: {
+    position: 'absolute',
+    width: 190,
+    height: 190,
+    borderRadius: 95,
+    borderWidth: 1,
+    borderColor: 'rgba(130,220,240,0.12)',
+    right: -65,
+    bottom: -115,
+  },
+
+  brandContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+
+  logoFrame: {
+    width: 53,
+    height: 53,
+    borderRadius: 15,
+    backgroundColor: '#FFFFFF',
+    padding: 5,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  logo: {
+    width: 43,
+    height: 43,
+  },
+
+  brandTitle: {
+    color: '#FFFFFF',
+    fontSize: 23,
+    fontWeight: '900',
+    letterSpacing: 1.5,
+  },
+
+  brandSubtitle: {
+    color: '#A9D3E4',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+    marginTop: 2,
+  },
+
+  headerContent: {
+    marginTop: 30,
+  },
+
+  badge: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(69,191,188,0.13)',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(120,220,220,0.25)',
+  },
+
+  onlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#48D5A3',
+    marginRight: 7,
+  },
+
+  badgeText: {
+    color: '#BCECF0',
+    fontSize: 9,
+    fontWeight: '900',
+    letterSpacing: 1.4,
+  },
+
+  headerTitle: {
+    color: '#FFFFFF',
+    fontSize: 30,
+    lineHeight: 37,
+    fontWeight: '900',
+    marginTop: 17,
+  },
+
+  headerHighlight: {
+    color: '#66D1E3',
+  },
+
+  headerDescription: {
+    color: '#C6D9E5',
+    fontSize: 12,
+    lineHeight: 19,
+    marginTop: 9,
+    maxWidth: 390,
+  },
+
+  features: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 17,
+    marginTop: 20,
+  },
+
+  featureItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+
+  featureText: {
+    color: '#E1F0F5',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  /* FORMULAIRE */
+
+  formCard: {
+    backgroundColor: '#FFFFFF',
+    marginHorizontal: 17,
+    marginTop: -39,
+    paddingHorizontal: 21,
+    paddingVertical: 24,
+    borderRadius: 23,
+    borderWidth: 1,
+    borderColor: '#E7EDF2',
+    shadowColor: '#001D33',
+    shadowOpacity: 0.12,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 7,
+  },
+
+  formCardWide: {
+    width: '90%',
+    maxWidth: 480,
+    marginTop: 25,
+    padding: 32,
+  },
+
+  formTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 25,
+  },
+
+  formEyebrow: {
+    color: '#087CA8',
+    fontSize: 10,
+    fontWeight: '900',
+    letterSpacing: 1.7,
+  },
+
+  formTitle: {
+    color: '#102F45',
+    fontSize: 27,
+    fontWeight: '900',
+    marginTop: 5,
+  },
+
+  formSubtitle: {
+    color: '#8293A1',
+    fontSize: 12,
+    marginTop: 5,
+  },
+
+  formIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: '#E9F5FA',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+
+  label: {
+    color: '#233E51',
+    fontSize: 12,
+    fontWeight: '800',
+    marginBottom: 8,
+    marginTop: 17,
+  },
+
+  inputContainer: {
+    minHeight: 55,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: '#DFE7ED',
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+  },
+
+  inputFocused: {
+    borderColor: '#087CA8',
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1.5,
+  },
+
+  input: {
+    flex: 1,
+    color: '#17364B',
+    fontSize: 13,
+    paddingVertical: 13,
+  },
+
+  eyeButton: {
+    padding: 7,
+  },
+
+  /* MESSAGES */
+
+  warningBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#FFF8E9',
+    borderWidth: 1,
+    borderColor: '#F1DFB8',
+    marginBottom: 10,
+  },
+
+  messageContent: {
+    flex: 1,
+  },
+
+  warningTitle: {
+    color: '#986017',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+
+  warningText: {
+    color: '#72552D',
+    fontSize: 11,
+    lineHeight: 17,
+    marginTop: 4,
+  },
+
+  errorBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 9,
+    backgroundColor: '#FFF0F1',
+    borderWidth: 1,
+    borderColor: '#F2C7CC',
+    padding: 12,
+    borderRadius: 12,
+    marginTop: 15,
+  },
+
+  errorTitle: {
+    color: '#B52F3C',
+    fontWeight: '900',
+    fontSize: 11,
+  },
+
+  errorText: {
+    color: '#873A42',
+    fontSize: 11,
+    lineHeight: 17,
+    marginTop: 3,
+  },
+
+  /* BOUTON */
+
+  submitButton: {
+    minHeight: 55,
+    borderRadius: 14,
+    marginTop: 24,
+    backgroundColor: '#087CA8',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#087CA8',
+    shadowOpacity: 0.22,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 4,
+  },
+
+  submitPressed: {
+    opacity: 0.85,
+    transform: [{ scale: 0.985 }],
+  },
+
+  submitDisabled: {
+    opacity: 0.65,
+  },
+
+  loadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+
+  submitText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '900',
+    letterSpacing: 0.3,
+  },
+
+  securityContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    marginTop: 20,
+  },
+
+  securityText: {
+    color: '#8293A1',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+
+  /* FOOTER */
+
+  footer: {
+    alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingTop: 24,
+    paddingBottom: 12,
+  },
+
+  footerBrand: {
+    color: '#28465B',
+    fontSize: 11,
+    fontWeight: '900',
+  },
+
+  footerText: {
+    color: '#8798A5',
+    fontSize: 9,
+    textAlign: 'center',
+    marginTop: 5,
+  },
+
+  footerVersion: {
+    color: '#9AABB6',
+    fontSize: 8,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+    marginTop: 9,
+  },
 });

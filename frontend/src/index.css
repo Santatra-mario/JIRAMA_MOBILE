@@ -1352,6 +1352,39 @@ html.jr-presentation-mode .jr-admin :is(input, select, textarea, button) {
   color: #fff;
   text-shadow: 0 1px 2px rgba(3, 18, 40, 0.28);
 }
+
+/* Date du tableau de bord : fond opaque, texte bleu foncé et icône JIRAMA.
+   Ces règles priment sur la couleur blanche appliquée aux textes de la bannière. */
+.jr-admin .jr-dashboard-banner .jr-dashboard-date {
+  background-color: #ffffff;
+  border: 1px solid rgba(0, 59, 115, 0.30);
+  color: #003b73;
+  box-shadow: 0 1px 2px rgba(3, 18, 40, 0.20);
+  transition: background-color 160ms ease, border-color 160ms ease,
+    box-shadow 160ms ease, transform 160ms ease;
+}
+.jr-admin .jr-dashboard-banner .jr-dashboard-date:hover {
+  background-color: #f2f7fc;
+  border-color: #003b73;
+  box-shadow: 0 2px 6px rgba(3, 18, 40, 0.24);
+}
+.jr-admin .jr-dashboard-banner .jr-dashboard-date:active {
+  background-color: #e6eff8;
+  transform: scale(0.985);
+}
+.jr-admin .jr-dashboard-banner .jr-dashboard-date span,
+.jr-admin .jr-dashboard-banner .jr-dashboard-date svg {
+  color: #003b73;
+  text-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .jr-admin .jr-dashboard-banner .jr-dashboard-date {
+    transition: none !important;
+  }
+  .jr-admin .jr-dashboard-banner .jr-dashboard-date:active {
+    transform: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .jr-admin .jr-app-sidebar,
   .jr-admin .jr-shell-nav-link { scroll-behavior: auto; transition: none !important; }

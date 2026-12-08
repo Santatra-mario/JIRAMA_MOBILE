@@ -1,4 +1,5 @@
 const pool = require('../config/db');
+const { adresseAbonneSql } = require('../utils/adresseAbonneSql');
 
 const CHAMPS_ADRESSE = ['region', 'fokontany', 'rue', 'repere'];
 
@@ -80,6 +81,65 @@ function lireChampsLocalisation(body = {}, partial = false) {
 }
 
 /* =========================================================
+   RATTACHEMENT GÉOGRAPHIQUE
+   Identifiants attendus : region_id, district_id,
+   commune_id, fokontany_id.
+========================================================= */
+const IDS_GEO = ['region_id', 'district_id', 'commune_id', 'fokontany_id'];
+
+function lireIdsGeo(body = {}) {
+  const ids = {};
+
+  for (const key of IDS_GEO) {
+    if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+    const valeur = body[key];
+
+    if (valeur === null || valeur === undefined || String(valeur).trim() === '') {
+      ids[key] = null;
+      continue;
+    }
+
+    const nombre = Number(valeur);
+    if (!Number.isInteger(nombre) || nombre <= 0) {
+      return { error: `Identifiant ${key} invalide.` };
+    }
+
+    ids[key] = nombre;
+  }
+
+  return { ids };
+}
+
+/* Vérifie la chaîne complète en une seule requête : le fokontany
+   doit appartenir à la commune, la commune au district et le
+   district à la région. Retourne aussi les libellés officiels. */
+async function verifierChaineGeo(ids) {
+  const result = await pool.query(
+    `SELECT
+       r.id AS region_id,
+       r.nom AS region,
+       d.id AS district_id,
+       d.nom AS district,
+       c.id AS commune_id,
+       c.nom AS commune,
+       f.id AS fokontany_id,
+       f.nom AS fokontany
+     FROM fokontany f
+     INNER JOIN communes c ON c.id = f.commune_id
+     INNER JOIN districts d ON d.id = c.district_id
+     INNER JOIN regions r ON r.id = d.region_id
+     WHERE f.id = $1
+       AND c.id = $2
+       AND d.id = $3
+       AND r.id = $4
+     LIMIT 1`,
+    [ids.fokontany_id, ids.commune_id, ids.district_id, ids.region_id]
+  );
+
+  return result.rows[0] || null;
+}
+
+/* =========================================================
    GET /api/abonnes
 ========================================================= */
 async function getAbonnes(req, res) {
@@ -99,10 +159,15 @@ async function getAbonnes(req, res) {
         repere,
         latitude,
         longitude,
+        region_id,
+        district_id,
+        commune_id,
+        fokontany_id,
         telephone,
         statut,
         created_at,
-        updated_at
+        updated_at,
+        ${adresseAbonneSql('abonnes')} AS adresse_complete
       FROM abonnes
       WHERE LOWER(TRIM(statut)) <> 'supprime'
       ORDER BY id DESC
@@ -156,10 +221,15 @@ async function getAbonneById(req, res) {
         repere,
         latitude,
         longitude,
+        region_id,
+        district_id,
+        commune_id,
+        fokontany_id,
         telephone,
         statut,
         created_at,
-        updated_at
+        updated_at,
+        ${adresseAbonneSql('abonnes')} AS adresse_complete
       FROM abonnes
       WHERE id = $1
         AND LOWER(TRIM(statut)) <> 'supprime'
@@ -238,7 +308,28 @@ async function createAbonne(req, res) {
     if (telephoneNormalise.erreur) return res.status(400).json({ status: 'error', message: telephoneNormalise.erreur });
     const telephoneNettoye = telephoneNormalise.valeur;
 
-    const localisation = lireChampsLocalisation({ quartier, commune, region, fokontany, rue, repere, latitude, longitude });
+    const idsGeo = lireIdsGeo(req.body || {});
+    if (idsGeo.error) return res.status(400).json({ status: 'error', message: idsGeo.error });
+    if (!IDS_GEO.every((key) => idsGeo.ids[key])) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Sélectionnez la région, le district, la commune et le fokontany.',
+      });
+    }
+    const chaineGeo = await verifierChaineGeo(idsGeo.ids);
+    if (!chaineGeo) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Localisation administrative incohérente : le fokontany ne correspond pas à la commune, au district ou à la région sélectionnés.',
+      });
+    }
+
+    const localisation = {
+      ...lireChampsLocalisation({ quartier, commune, region, fokontany, rue, repere, latitude, longitude }),
+      region: chaineGeo.region,
+      commune: chaineGeo.commune,
+      fokontany: chaineGeo.fokontany,
+    };
     if (localisation.error) return res.status(400).json({ status: 'error', message: localisation.error });
 
     if (numeroNettoye.length < 2) {
@@ -292,10 +383,14 @@ async function createAbonne(req, res) {
         latitude,
         longitude,
         telephone,
-        statut
+        statut,
+        region_id,
+        district_id,
+        commune_id,
+        fokontany_id
       )
       VALUES
-      ($1, $2, $3, $4, $5, $6, $10, $11, $12, $13, $7, $8, $9, 'actif')
+      ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'actif', $14, $15, $16, $17)
       RETURNING
         id,
         numero_abonne,
@@ -310,6 +405,10 @@ async function createAbonne(req, res) {
         repere,
         latitude,
         longitude,
+        region_id,
+        district_id,
+        commune_id,
+        fokontany_id,
         telephone,
         statut,
         created_at
@@ -321,13 +420,17 @@ async function createAbonne(req, res) {
         adresseNettoyee,
         localisation.quartier,
         localisation.commune,
-        localisation.latitude,
-        localisation.longitude,
-        telephoneNettoye,
         localisation.region,
         localisation.fokontany,
         localisation.rue,
         localisation.repere,
+        localisation.latitude,
+        localisation.longitude,
+        telephoneNettoye,
+        chaineGeo.region_id,
+        chaineGeo.district_id,
+        chaineGeo.commune_id,
+        chaineGeo.fokontany_id,
       ]
     );
 
@@ -412,8 +515,41 @@ async function updateAbonne(req, res) {
     if (telephoneNormalise.erreur) return res.status(400).json({ status: 'error', message: telephoneNormalise.erreur });
     const telephoneNettoye = telephoneNormalise.valeur;
 
-    const localisation = lireChampsLocalisation(req.body || {}, true);
+    const corps = req.body || {};
+    const idsGeo = lireIdsGeo(corps);
+    if (idsGeo.error) return res.status(400).json({ status: 'error', message: idsGeo.error });
+
+    const geoTransmise = [
+      'region',
+      'commune',
+      'fokontany',
+      ...IDS_GEO,
+    ].some((key) => Object.prototype.hasOwnProperty.call(corps, key));
+
+    let chaineGeo = null;
+    if (geoTransmise) {
+      if (!IDS_GEO.every((key) => idsGeo.ids[key])) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Sélectionnez la région, le district, la commune et le fokontany.',
+        });
+      }
+      chaineGeo = await verifierChaineGeo(idsGeo.ids);
+      if (!chaineGeo) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Localisation administrative incohérente : le fokontany ne correspond pas à la commune, au district ou à la région sélectionnés.',
+        });
+      }
+    }
+
+    const localisation = lireChampsLocalisation(corps, true);
     if (localisation.error) return res.status(400).json({ status: 'error', message: localisation.error });
+    if (chaineGeo) {
+      localisation.region = chaineGeo.region;
+      localisation.commune = chaineGeo.commune;
+      localisation.fokontany = chaineGeo.fokontany;
+    }
     const localisationTransmise = {
       quartier: Object.prototype.hasOwnProperty.call(req.body || {}, 'quartier'),
       commune: Object.prototype.hasOwnProperty.call(req.body || {}, 'commune'),
@@ -423,6 +559,10 @@ async function updateAbonne(req, res) {
       repere: Object.prototype.hasOwnProperty.call(req.body || {}, 'repere'),
       latitude: Object.prototype.hasOwnProperty.call(req.body || {}, 'latitude'),
       longitude: Object.prototype.hasOwnProperty.call(req.body || {}, 'longitude'),
+      region_id: Object.prototype.hasOwnProperty.call(req.body || {}, 'region_id'),
+      district_id: Object.prototype.hasOwnProperty.call(req.body || {}, 'district_id'),
+      commune_id: Object.prototype.hasOwnProperty.call(req.body || {}, 'commune_id'),
+      fokontany_id: Object.prototype.hasOwnProperty.call(req.body || {}, 'fokontany_id'),
     };
 
     const existing = await pool.query(
@@ -471,6 +611,10 @@ async function updateAbonne(req, res) {
         fokontany = CASE WHEN $17 THEN $18 ELSE fokontany END,
         rue = CASE WHEN $19 THEN $20 ELSE rue END,
         repere = CASE WHEN $21 THEN $22 ELSE repere END,
+        region_id = CASE WHEN $23 THEN $24 ELSE region_id END,
+        district_id = CASE WHEN $25 THEN $26 ELSE district_id END,
+        commune_id = CASE WHEN $27 THEN $28 ELSE commune_id END,
+        fokontany_id = CASE WHEN $29 THEN $30 ELSE fokontany_id END,
         updated_at = CURRENT_TIMESTAMP
       WHERE id = $6
         AND LOWER(TRIM(statut)) <> 'supprime'
@@ -488,6 +632,10 @@ async function updateAbonne(req, res) {
         repere,
         latitude,
         longitude,
+        region_id,
+        district_id,
+        commune_id,
+        fokontany_id,
         telephone,
         statut,
         updated_at
@@ -515,6 +663,14 @@ async function updateAbonne(req, res) {
         localisation.rue,
         localisationTransmise.repere,
         localisation.repere,
+        localisationTransmise.region_id,
+        chaineGeo ? chaineGeo.region_id : null,
+        localisationTransmise.district_id,
+        chaineGeo ? chaineGeo.district_id : null,
+        localisationTransmise.commune_id,
+        chaineGeo ? chaineGeo.commune_id : null,
+        localisationTransmise.fokontany_id,
+        chaineGeo ? chaineGeo.fokontany_id : null,
       ]
     );
 
