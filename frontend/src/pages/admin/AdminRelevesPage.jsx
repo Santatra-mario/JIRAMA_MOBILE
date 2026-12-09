@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 
 import axiosClient from '../../api/axiosClient.js';
+import RelevesParMois from '../../components/releves/RelevesParMois.jsx';
 import Sidebar from '../../components/admin/Sidebar.jsx';
 import Header from '../../components/admin/Header.jsx';
 import AdminShell from '../../components/admin/AdminShell.jsx';
@@ -39,9 +40,12 @@ function formatDate(value) {
     return '—';
   }
 
-  const date = new Date(
-    `${String(value).slice(0, 10)}T00:00:00`
-  );
+  /* Une date PostgreSQL arrive en ISO UTC : la convertir dans le fuseau local
+     évite d'afficher la veille (ex. 2026-12-04T21:00:00Z = 05/12 à Antsirabe). */
+  const texte = String(value);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(texte)
+    ? new Date(`${texte}T00:00:00`)
+    : new Date(texte);
 
   if (Number.isNaN(date.getTime())) {
     return '—';
@@ -84,6 +88,43 @@ function formatNumber(value) {
   return number.toLocaleString('fr-FR', {
     maximumFractionDigits: 2,
   });
+}
+
+function estReleveInitial(releve) {
+  return String(releve?.type_releve || '').trim().toUpperCase() === 'INITIAL';
+}
+
+/*
+  Un relevé initial n'a pas d'ancien index (contrainte SQL chk_releve_initial).
+  Un relevé périodique sans index précédent signale un historique insuffisant.
+  Le tiret générique ne doit pas confondre ces deux situations avec un défaut
+  de récupération d'une valeur réellement présente en base.
+*/
+function afficherAncienIndex(releve) {
+  if (estReleveInitial(releve)) {
+    return 'Index initial';
+  }
+
+  if (
+    releve?.ancien_index === null ||
+    releve?.ancien_index === undefined ||
+    releve?.ancien_index === ''
+  ) {
+    return 'Historique insuffisant';
+  }
+
+  return formatNumber(releve.ancien_index);
+}
+
+function afficherConsommation(releve) {
+  if (
+    releve?.consommation === null ||
+    releve?.consommation === undefined
+  ) {
+    return 'Non calculée';
+  }
+
+  return `${formatNumber(releve.consommation)} ${releve.unite || ''}`.trim();
 }
 
 function nomAbonne(releve) {
@@ -226,6 +267,8 @@ function AdminRelevesPage() {
   const [dateFin, setDateFin] = useState('');
   const [type, setType] = useState('');
   const [agent, setAgent] = useState('');
+  const [filtreAnomalie, setFiltreAnomalie] = useState('');
+  const [filtreTypeAnomalie, setFiltreTypeAnomalie] = useState('');
 
   const [detail, setDetail] = useState(null);
 
@@ -379,6 +422,7 @@ function AdminRelevesPage() {
 
   const filtresActifs = Boolean(
     recherche || dateDebut || dateFin || type || agent
+      || filtreAnomalie || filtreTypeAnomalie
   );
 
   const periodeInvalide = Boolean(
@@ -429,9 +473,52 @@ function AdminRelevesPage() {
         return false;
       }
 
+      if (filtreAnomalie || filtreTypeAnomalie) {
+        const anomaliesReleve = anomaliesParReleve.get(Number(releve.id)) || [];
+
+        if (filtreTypeAnomalie) {
+          const types = anomaliesReleve.map((anomalie) =>
+            String(anomalie.type_anomalie || '').toUpperCase()
+          );
+
+          if (!types.includes(filtreTypeAnomalie)) {
+            return false;
+          }
+        }
+
+        if (filtreAnomalie === 'AUCUNE') {
+          if (anomaliesReleve.length > 0) return false;
+        } else if (filtreAnomalie === 'A_TRAITER') {
+          const ouverte = anomaliesReleve.some((anomalie) =>
+            ['NOUVELLE', 'EN_COURS'].includes(
+              String(anomalie.statut || '').toUpperCase()
+            )
+          );
+
+          if (!ouverte) return false;
+        } else if (filtreAnomalie) {
+          const statutPresent = anomaliesReleve.some(
+            (anomalie) =>
+              String(anomalie.statut || '').toUpperCase() === filtreAnomalie
+          );
+
+          if (!statutPresent) return false;
+        }
+      }
+
       return true;
     });
-  }, [releves, recherche, dateDebut, dateFin, type, agent]);
+  }, [
+    releves,
+    recherche,
+    dateDebut,
+    dateFin,
+    type,
+    agent,
+    filtreAnomalie,
+    filtreTypeAnomalie,
+    anomaliesParReleve,
+  ]);
 
   function reinitialiserFiltres() {
     setRecherche('');
@@ -439,6 +526,8 @@ function AdminRelevesPage() {
     setDateFin('');
     setType('');
     setAgent('');
+    setFiltreAnomalie('');
+    setFiltreTypeAnomalie('');
   }
 
   /* =======================================================
@@ -585,7 +674,7 @@ function AdminRelevesPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 <label className="block">
                   <span className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-jr-doux">
                     <CalendarDays size={14} aria-hidden="true" />
@@ -651,6 +740,44 @@ function AdminRelevesPage() {
                         {nomAgent}
                       </option>
                     ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-jr-doux">
+                    <TriangleAlert size={14} aria-hidden="true" />
+                    Statut d’anomalie
+                  </span>
+
+                  <select
+                    value={filtreAnomalie}
+                    onChange={(event) => setFiltreAnomalie(event.target.value)}
+                    className="w-full rounded-md border border-jr-bordure bg-transparent px-3 py-2 text-sm text-jr-texte focus:border-jr-eau focus:outline-none focus:ring-2 focus:ring-jr-eau/30"
+                  >
+                    <option value="">Tous les statuts</option>
+                    <option value="A_TRAITER">À traiter (à vérifier ou en cours)</option>
+                    <option value="NOUVELLE">À vérifier</option>
+                    <option value="EN_COURS">En cours</option>
+                    <option value="VERIFIEE">Vérifiée</option>
+                    <option value="RESOLUE">Résolue</option>
+                    <option value="AUCUNE">Aucune anomalie</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-jr-doux">
+                    <TriangleAlert size={14} aria-hidden="true" />
+                    Type d’anomalie
+                  </span>
+
+                  <select
+                    value={filtreTypeAnomalie}
+                    onChange={(event) => setFiltreTypeAnomalie(event.target.value)}
+                    className="w-full rounded-md border border-jr-bordure bg-transparent px-3 py-2 text-sm text-jr-texte focus:border-jr-eau focus:outline-none focus:ring-2 focus:ring-jr-eau/30"
+                  >
+                    <option value="">Tous les types</option>
+                    <option value="SURCONSOMMATION">Surconsommation</option>
+                    <option value="SOUS_CONSOMMATION">Sous-consommation</option>
                   </select>
                 </label>
               </div>
@@ -746,149 +873,12 @@ function AdminRelevesPage() {
                 )}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="min-w-full text-sm">
-                  <thead className="bg-jr-eau-pale/60 text-left text-[11px] uppercase tracking-wider text-jr-faible">
-                    <tr>
-                      <th className="whitespace-nowrap px-4 py-3 font-semibold">
-                        Référence
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 font-semibold">
-                        Abonné
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 font-semibold">
-                        Compteur
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 font-semibold">
-                        Type
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">
-                        Ancien index
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">
-                        Nouvel index
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">
-                        Consommation
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 font-semibold">
-                        Date
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 font-semibold">
-                        Agent
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 font-semibold">
-                        Anomalie
-                      </th>
-                      <th className="whitespace-nowrap px-4 py-3 text-right font-semibold">
-                        Détail
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody className="divide-y divide-jr-bordure">
-                    {relevesFiltres.map((releve) => {
-                      const anomaliesReleve =
-                        anomaliesParReleve.get(Number(releve.id)) || [];
-
-                      return (
-                        <tr
-                          key={releve.id}
-                          className="align-middle transition hover:bg-jr-eau-pale/40"
-                        >
-                          <td className="whitespace-nowrap px-4 py-3 font-semibold text-jr-texte">
-                            #{releve.id}
-                          </td>
-
-                          <td className="px-4 py-3">
-                            <p className="font-medium text-jr-texte">
-                              {nomAbonne(releve)}
-                            </p>
-                            <p className="text-xs text-jr-faible">
-                              {releve.numero_abonne || '—'}
-                            </p>
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3 text-jr-doux">
-                            {releve.numero_compteur || '—'}
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3">
-                            <BadgeType type={releve.type_compteur} />
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3 text-right text-jr-doux">
-                            {formatNumber(releve.ancien_index)}
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3 text-right text-jr-doux">
-                            {formatNumber(releve.nouvel_index)}
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3 text-right font-semibold text-jr-texte">
-                            {releve.consommation === null ||
-                            releve.consommation === undefined
-                              ? 'Non calculée'
-                              : `${formatNumber(releve.consommation)} ${
-                                  releve.unite || ''
-                                }`}
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3 text-jr-doux">
-                            {formatDate(releve.date_releve)}
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3 text-jr-doux">
-                            {releve.saisie_par || '—'}
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3">
-                            {anomaliesReleve.length === 0 ? (
-                              <span className="text-xs text-jr-faible">
-                                Aucune
-                              </span>
-                            ) : (
-                              <div className="space-y-1">
-                                <span
-                                  className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-semibold ${classesNiveau(
-                                    anomaliesReleve[0].niveau
-                                  )}`}
-                                >
-                                  <TriangleAlert
-                                    size={13}
-                                    aria-hidden="true"
-                                  />
-                                  {anomaliesReleve.length > 1
-                                    ? `${anomaliesReleve.length} anomalies`
-                                    : 'Anomalie'}
-                                </span>
-
-                                <p className="text-[11px] text-jr-faible">
-                                  {libelleStatutAnomalie(
-                                    anomaliesReleve[0].statut
-                                  )}
-                                </p>
-                              </div>
-                            )}
-                          </td>
-
-                          <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => setDetail(releve)}
-                              aria-label={`Consulter le relevé #${releve.id}`}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-jr-bordure px-2.5 py-1.5 text-xs font-semibold text-jr-doux transition hover:bg-jr-eau-pale hover:text-jr-lien"
-                            >
-                              <Eye size={14} aria-hidden="true" />
-                              Voir
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <RelevesParMois
+                releves={relevesFiltres}
+                anomalies={anomalies}
+                anomaliesParReleve={anomaliesParReleve}
+                onDetail={setDetail}
+              />
             )}
           </section>
         </main>
@@ -1002,7 +992,7 @@ function AdminRelevesPage() {
                 <div className="grid grid-cols-1 gap-4 rounded-lg border border-jr-bordure p-4 sm:grid-cols-2">
                   <Info
                     label="Ancien index"
-                    value={formatNumber(detail.ancien_index)}
+                    value={afficherAncienIndex(detail)}
                   />
                   <Info
                     label="Nouvel index"
@@ -1010,7 +1000,11 @@ function AdminRelevesPage() {
                   />
                   <Info
                     label="Date de l’ancien relevé"
-                    value={formatDate(detail.date_ancien_releve)}
+                    value={
+                      estReleveInitial(detail)
+                        ? 'Non applicable (premier relevé)'
+                        : formatDate(detail.date_ancien_releve)
+                    }
                   />
                   <Info
                     label="Date du nouvel index"
@@ -1019,12 +1013,9 @@ function AdminRelevesPage() {
                   <Info
                     label="Consommation calculée"
                     value={
-                      detail.consommation === null ||
-                      detail.consommation === undefined
-                        ? 'Non calculée'
-                        : `${formatNumber(detail.consommation)} ${
-                            detail.unite || ''
-                          }`
+                      estReleveInitial(detail)
+                        ? 'Non calculée (index de référence)'
+                        : afficherConsommation(detail)
                     }
                   />
                   <Info

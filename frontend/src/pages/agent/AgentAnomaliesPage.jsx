@@ -145,13 +145,20 @@ function AnomalyCell({ item }) {
 
 function ConsumptionCell({ item }) {
   const unite = item.unite || '';
+  const consommation =
+    item.consommation === null || item.consommation === undefined
+      ? item.valeur
+      : item.consommation;
   return (
     <div>
       <p className="text-sm font-black tabular-nums text-slate-800">
-        {formatNumber(item.valeur)} {unite}
+        {formatNumber(consommation)} {unite}
       </p>
       <p className={`mt-1 tabular-nums ${SUB}`}>
-        Référence : {formatNumber(item.valeur_reference)} {unite}
+        Réf. abonné : {item.numero_abonne || '—'}
+      </p>
+      <p className={`mt-1 tabular-nums ${SUB}`}>
+        Moyenne : {formatNumber(item.valeur_reference)} {unite}
       </p>
     </div>
   );

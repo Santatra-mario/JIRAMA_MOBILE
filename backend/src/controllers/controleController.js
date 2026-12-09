@@ -403,12 +403,122 @@ async function getCiblesControle(req, res) {
   }
 }
 
+/*
+  Réparation de la chaîne Jour 1 → Jour 2.
+
+  Une affectation Agent → Fokontany publiée doit produire les missions des
+  abonnés éligibles de ces fokontany. Des plannings publiés avant la
+  correction (ou remplis par un import) peuvent contenir les affectations
+  sans les missions correspondantes : le Jour 2, le Jour 3 et le mobile
+  Agent affichent alors zéro dossier.
+
+  Cette fonction crée uniquement les missions manquantes du prochain cycle
+  terrain. Elle ne modifie ni les affectations, ni les missions existantes,
+  et ne crée aucun doublon (NOT EXISTS sur le compteur et la campagne).
+*/
+async function completerMissionsDepuisAffectations(userId, mois) {
+  const campagnes = await pool.query(
+    `SELECT id, date_debut::text AS date_debut, date_fin::text AS date_fin
+     FROM campagnes_controle
+     WHERE mois = $1 AND created_by = $2 AND statut = 'PUBLIEE'`,
+    [mois, userId]
+  );
+  for (const campagne of campagnes.rows) {
+    const cycle = prochainCycleTerrain(campagne.date_debut, campagne.date_fin);
+    if (!cycle) continue;
+    /* Un verrou par planning évite que deux chargements simultanés créent
+       deux fois les mêmes missions. */
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock($1)', [campagne.id]);
+      const affectations = await client.query(
+        `SELECT 1 FROM affectations_controle WHERE campagne_id = $1 LIMIT 1`,
+        [campagne.id]
+      );
+      if (!affectations.rowCount) {
+        await client.query('COMMIT');
+        continue;
+      }
+      const missionsJour = await client.query(
+        `SELECT 1 FROM missions_controle
+         WHERE campagne_id = $1 AND date_prevue = $2::date AND statut <> 'ANNULEE'
+         LIMIT 1`,
+        [campagne.id, cycle.descente]
+      );
+      if (missionsJour.rowCount) {
+        await client.query('COMMIT');
+        continue;
+      }
+      await client.query(
+      `WITH affectations_par_quartier AS (
+         SELECT
+           COALESCE(NULLIF(LOWER(BTRIM(REGEXP_REPLACE(COALESCE(ac.quartier, ''), '\\s+', ' ', 'g'))), ''), '__none__') AS quartier_cle,
+           ARRAY_AGG(DISTINCT ac.agent_id ORDER BY ac.agent_id) AS agents
+         FROM affectations_controle ac
+         WHERE ac.campagne_id = $1
+         GROUP BY COALESCE(NULLIF(LOWER(BTRIM(REGEXP_REPLACE(COALESCE(ac.quartier, ''), '\\s+', ' ', 'g'))), ''), '__none__')
+       ),
+       abonnes_classes AS (
+         SELECT apq.quartier_cle, a.id AS abonne_id, apq.agents,
+           CARDINALITY(apq.agents) AS nombre_agents,
+           ROW_NUMBER() OVER (PARTITION BY apq.quartier_cle ORDER BY a.id) AS rang_abonne
+         FROM affectations_par_quartier apq
+         INNER JOIN abonnes a
+           ON COALESCE(
+                NULLIF(LOWER(BTRIM(REGEXP_REPLACE(COALESCE(a.fokontany, ''), '\\s+', ' ', 'g'))), ''),
+                (SELECT NULLIF(LOWER(BTRIM(REGEXP_REPLACE(f.nom, '\\s+', ' ', 'g'))), '')
+                 FROM fokontany f WHERE f.id = a.fokontany_id),
+                '__none__'
+              ) = apq.quartier_cle
+          AND LOWER(TRIM(a.statut)) = 'actif'
+         WHERE EXISTS (
+           SELECT 1 FROM compteurs cx
+           WHERE cx.abonne_id = a.id AND UPPER(TRIM(cx.statut)) = 'ACTIF'
+         )
+       ),
+       cibles AS (
+         SELECT ac.abonne_id,
+           ac.agents[(((ac.rang_abonne - 1) % ac.nombre_agents) + 1)::int] AS agent_id,
+           c.id AS compteur_id
+         FROM abonnes_classes ac
+         INNER JOIN compteurs c
+           ON c.abonne_id = ac.abonne_id AND UPPER(TRIM(c.statut)) = 'ACTIF'
+         WHERE NOT EXISTS (
+           SELECT 1 FROM missions_controle mc
+           WHERE mc.campagne_id = $1
+             AND mc.compteur_id = c.id
+             AND mc.statut <> 'ANNULEE'
+         )
+       )
+       INSERT INTO missions_controle
+         (campagne_id, abonne_id, compteur_id, agent_id, date_prevue, statut, priorite,
+          nouvelle_visite, suivi_periodique, date_limite, created_by, updated_by)
+       SELECT $1, abonne_id, compteur_id, agent_id, $2::date, 'PLANIFIEE',
+         'NORMALE', FALSE, FALSE, $3::date, $4, $4
+         FROM cibles`,
+        [campagne.id, cycle.descente, cycle.finalisation, userId]
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      console.error('Erreur de complétion des missions du planning :', error);
+    } finally {
+      client.release();
+    }
+  }
+}
+
 async function getCampagnesControle(req, res) {
   const mois = dateMois(req.query.mois);
   if (!mois) return erreur(res, 400, 'Le mois doit être au format AAAA-MM.');
   try {
     const user = await verifierUtilisateur(pool, idPositif(req.user?.id), 'RESPONSABLE');
     if (!user) return erreur(res, 403, 'Accès réservé à un responsable actif.');
+    /* Les affectations publiées alimentent le Jour 2 avant la lecture des
+       plannings : les dossiers des abonnés sont alors visibles au Jour 2, au
+       Jour 3 et dans l'application mobile Agent. */
+    await completerMissionsDepuisAffectations(user.id, mois);
     const result = await pool.query(
       `SELECT
          cc.id AS campagne_id, cc.mois::text AS mois,

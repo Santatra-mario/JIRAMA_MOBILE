@@ -362,29 +362,7 @@ function ContenuLayout({ children, title }) {
           </button>
         </div>
 
-        {/* Profil */}
-        <div className="shrink-0 border-b border-jr-bordure p-3">
-          <div className="jr-shell-profile flex items-center gap-3 rounded-2xl bg-jr-eau-pale p-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-jr-eau text-sm font-bold text-white">
-              {initials}
-            </div>
-
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-bold text-jr-texte">
-                {fullName}
-              </p>
-              <p className="truncate text-xs text-jr-faible">
-                {user?.email || 'Compte responsable'}
-              </p>
-              <span className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-jr-bordure bg-jr-surface px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-jr-lien">
-                <ShieldCheck size={11} aria-hidden="true" />
-                Responsable
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Navigation principale fixe */}
+        {/* Navigation principale : le profil est uniquement affiché dans l'en-tête */}
         <nav
           className="flex min-h-0 flex-1 flex-col overflow-hidden p-3"
           aria-label="Navigation responsable"

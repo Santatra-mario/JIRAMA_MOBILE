@@ -190,6 +190,105 @@ function etatTransmissionMission(mission) {
   return 'En attente';
 }
 
+/* Tableau des dossiers d'un cycle : un abonné par ligne, ses compteurs d'eau
+   et d'électricité dans la même ligne. Les index, résultats et dates affichés
+   viennent uniquement des missions et relevés réellement enregistrés. */
+function TableDossiersCycle({ dossiers, vide }) {
+  return (
+    <div className="overflow-x-auto rounded-lg border border-jr-bordure">
+      <table className="min-w-[1180px] w-full text-left text-sm">
+        <thead className="bg-jr-eau-pale text-[11px] uppercase tracking-wide text-jr-faible">
+          <tr>
+            <th className="px-3 py-3">Agent / Fokontany</th>
+            <th className="px-3 py-3">Abonné / référence</th>
+            <th className="px-3 py-3">Compteur(s)</th>
+            <th className="px-3 py-3">Date prévue</th>
+            <th className="px-3 py-3">Date réelle</th>
+            <th className="px-3 py-3">État</th>
+            <th className="px-3 py-3">Ancien index → Nouvel index</th>
+            <th className="px-3 py-3">Résultat</th>
+            <th className="px-3 py-3">Observation / motif</th>
+            <th className="px-3 py-3">Transmission</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-jr-bordure">
+          {dossiers.map(({ cle, mission, compteurs }) => {
+            const datesReelles = compteurs.map((compteur) => dateInput(compteur.date_visite_reelle)).filter(Boolean);
+            const transmissions = compteurs
+              .map((compteur) => compteur.date_transmission_resultat || compteur.date_transmission_releve)
+              .filter(Boolean);
+            const observations = compteurs
+              .map((compteur) => compteur.motif_reprogrammation || compteur.observations)
+              .filter(Boolean);
+            return (
+              <tr key={cle} className="align-top">
+                <td className="px-3 py-3">
+                  <p className="font-semibold text-jr-texte">{[mission.agent_prenom, mission.agent_nom].filter(Boolean).join(' ') || 'Agent non affecté'}</p>
+                  <p className="mt-1 text-xs text-jr-faible">{mission.agent_identifiant || `Agent #${mission.agent_id || '—'}`} · {normaliserNomQuartier(mission.fokontany) || 'Fokontany non renseigné'}</p>
+                </td>
+                <td className="px-3 py-3">
+                  <p className="font-semibold text-jr-texte">{[mission.abonne_prenom, mission.abonne_nom].filter(Boolean).join(' ') || 'Abonné'}</p>
+                  <p className="mt-1 text-xs text-jr-faible">{mission.numero_abonne || `Abonné #${mission.abonne_id}`}</p>
+                </td>
+                <td className="px-3 py-3 text-xs text-jr-doux">
+                  {compteurs.map((compteur) => (
+                    <p key={compteur.mission_id}>{compteur.type_compteur === 'EAU' ? 'Eau' : 'Électricité'} · {compteur.numero_compteur}</p>
+                  ))}
+                </td>
+                <td className="px-3 py-3 text-xs text-jr-doux">{dateLabel(mission.date_prevue, { day: '2-digit', month: '2-digit', year: 'numeric' })}</td>
+                <td className="px-3 py-3 text-xs text-jr-doux">
+                  {datesReelles.length ? dateLabel(datesReelles[0], { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—'}
+                </td>
+                <td className="px-3 py-3">
+                  <span className={`inline-flex rounded-full border px-2 py-1 text-xs font-semibold ${compteurs.every((compteur) => compteur.statut === 'TERMINEE') ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+                    {etatTransmissionMission(compteurs[0])}
+                    {compteurs.length > 1 ? ` · ${compteurs.length} compteurs` : ''}
+                  </span>
+                </td>
+                <td className="px-3 py-3 text-xs tabular-nums text-jr-doux">
+                  {compteurs.map((compteur) => (
+                    <p key={compteur.mission_id}>
+                      {compteur.ancien_index_releve === null || compteur.ancien_index_releve === undefined
+                        ? compteur.index_releve === null || compteur.index_releve === undefined
+                          ? '—'
+                          : `Premier relevé · ${Number(compteur.index_releve).toLocaleString('fr-FR')}`
+                        : `${Number(compteur.ancien_index_releve).toLocaleString('fr-FR')} → ${Number(compteur.index_releve).toLocaleString('fr-FR')}`}
+                    </p>
+                  ))}
+                </td>
+                <td className="px-3 py-3 text-xs text-jr-doux">
+                  {compteurs.map((compteur) => (
+                    <p key={compteur.mission_id}>
+                      {compteur.releve_exploitable
+                        ? `Consommation vérifiée${compteur.consommation_releve !== null && compteur.consommation_releve !== undefined ? ` · ${Number(compteur.consommation_releve).toLocaleString('fr-FR')} ${compteur.type_compteur === 'EAU' ? 'm³' : 'kWh'}` : ''}`
+                        : compteur.type_releve === 'INITIAL'
+                          ? 'Index initial enregistré'
+                          : compteur.resultat_visite
+                            ? (RESULTATS_VISITE[compteur.resultat_visite] || compteur.resultat_visite)
+                            : compteur.releve_id
+                              ? 'Relevé à vérifier'
+                              : 'Non transmis'}
+                    </p>
+                  ))}
+                </td>
+                <td className="max-w-56 whitespace-normal px-3 py-3 text-xs text-jr-doux">
+                  {observations.length ? [...new Set(observations)].join(' · ') : '—'}
+                </td>
+                <td className="px-3 py-3 text-xs text-jr-doux">
+                  {transmissions.length ? dateHeureLabel(transmissions[0]) : 'En attente'}
+                </td>
+              </tr>
+            );
+          })}
+          {!dossiers.length && (
+            <tr><td colSpan={10} className="px-4 py-10 text-center text-sm text-jr-faible">{vide}</td></tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function dateLabel(value, options = {}) {
   const valueDate = dateInput(value);
   if (!valueDate) return '—';
@@ -1186,6 +1285,44 @@ function ControlesResponsable() {
     });
   }, [selectedCycle, missionsDuCycle]);
 
+  /* Un dossier = un abonné chez un Agent. Ses compteurs d'eau et/ou
+     d'électricité restent sur la même ligne : un abonné ne compte jamais
+     deux fois. */
+  const dossiersDuCycle = useMemo(() => {
+    const parDossier = new Map();
+    for (const mission of missionsDuCycle) {
+      if (mission.statut === 'ANNULEE') continue;
+      const cle = `${mission.agent_id || 0}|${mission.abonne_id}`;
+      if (!parDossier.has(cle)) {
+        parDossier.set(cle, { cle, mission, compteurs: [] });
+      }
+      parDossier.get(cle).compteurs.push(mission);
+    }
+    return [...parDossier.values()];
+  }, [missionsDuCycle]);
+
+  const cycleStats = useMemo(() => {
+    const actives = missionsDuCycle.filter((mission) => mission.statut !== 'ANNULEE');
+    const visites = actives.filter((mission) => Boolean(mission.date_visite_reelle)
+      || ['TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut));
+    const releves = actives.filter((mission) => Boolean(mission.releve_id));
+    return {
+      missions: actives.length,
+      abonnes: dossiersDuCycle.length,
+      compteurs: new Set(actives.map((mission) => mission.compteur_id)).size,
+      visites: visites.length,
+      releves: releves.length,
+      verifies: actives.filter((mission) => mission.releve_exploitable === true).length,
+      enAttente: dossiersDuCycle.filter((dossier) => !dossier.compteurs.some((mission) => (
+        Boolean(mission.date_visite_reelle) || ['TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut)
+      ))).length,
+      aCompleter: dossiersDuCycle.filter((dossier) => dossier.compteurs.some((mission) => (
+        (Boolean(mission.date_visite_reelle) || ['TERMINEE', 'A_REPROGRAMMER'].includes(mission.statut))
+        && !mission.releve_exploitable
+      ))).length,
+    };
+  }, [missionsDuCycle, dossiersDuCycle]);
+
   const bilan = useMemo(() => {
     const actives = campaignsMissions.filter((mission) => mission.statut !== 'ANNULEE');
     return {
@@ -1226,7 +1363,9 @@ function ControlesResponsable() {
   const missionsDetailJour = selectedPlanningDay
     ? selectedPlanningDay.phase === 'DESCENTE'
       ? missionsDuCycle.filter((mission) => dateInput(mission.date_prevue) === selectedPlanningDay.date)
-      : missionsDuCycle
+      : selectedPlanningDay.phase === 'FINALISATION'
+        ? missionsDuCycle.filter((mission) => dateInput(mission.date_limite) === selectedPlanningDay.date)
+        : missionsDuCycle
     : [];
   const preparationModalCycle = selectedCycle || (() => {
     const debut = dateInput(activeCampaign?.date_debut || dateDebut);
@@ -1702,9 +1841,9 @@ function ControlesResponsable() {
                   ? `Aujourd’hui : ${dateLabel(aujourdhui, DATE_LONGUE)}. Les visites du Cycle ${selectedCycle.numero} auront lieu au Jour 2 (${dateLabel(selectedCycle.descente, DATE_COURTE)}). Le Jour 3 (${dateLabel(selectedCycle.finalisation, DATE_COURTE)}) sera réservé à la vérification et à la finalisation des mêmes dossiers.`
                   : '')}
               </p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+              <div className="mt-3 grid items-start gap-3 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1fr)_minmax(0,1fr)]">
                 {calendrier.map((day) => (
-                  <button key={day.date} type="button" aria-label={`Ouvrir les détails du Jour ${day.numero}, ${day.roleCourt}, ${dateLabel(day.date)}`} onClick={() => setSelectedPlanningDay(day)} className="rounded-lg border border-jr-bordure p-3 text-left transition-colors hover:bg-jr-eau-pale focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jr-elec motion-reduce:transition-none">
+                  <button key={day.date} type="button" aria-label={`Ouvrir les détails du Jour ${day.numero}, ${day.roleCourt}, ${dateLabel(day.date)}`} onClick={() => setSelectedPlanningDay(day)} className="min-w-0 self-start rounded-lg border border-jr-bordure p-3 text-left transition-colors hover:bg-jr-eau-pale focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jr-elec motion-reduce:transition-none">
                     <span className="flex items-baseline justify-between gap-2">
                       <span className="text-xs font-semibold uppercase tracking-wide text-jr-faible">{`Jour ${day.numero}`}</span>
                       <span className="text-xs font-semibold text-jr-doux">{dateLabel(day.date, { weekday: 'short', day: 'numeric', month: 'short' })}</span>
@@ -1718,12 +1857,37 @@ function ControlesResponsable() {
                     {day.numero === 1 && (
                       <div className="mt-2 space-y-1.5 border-t border-jr-bordure pt-2">
                         <span className="block text-[10px] font-semibold uppercase tracking-wide text-jr-faible">Agents et fokontany affectés</span>
-                        {lignesAffectationsPreparees.length ? lignesAffectationsPreparees.map((ligne, index) => (
-                          <span key={ligne.cle} className="flex items-start gap-1.5 text-xs leading-5 text-jr-doux">
-                            <span className="shrink-0 font-semibold text-jr-lien">{index + 1}.</span>
-                            <span className="min-w-0"><strong className="font-semibold text-jr-texte">{ligne.agentNom}</strong><span className="mx-1 text-jr-faible">→</span>{ligne.quartier}</span>
-                          </span>
-                        )) : (
+                        {lignesAffectationsPreparees.length ? (() => {
+                          const repartition = Math.ceil(lignesAffectationsPreparees.length / 2);
+                          const premiereColonne = lignesAffectationsPreparees.slice(0, repartition);
+                          const secondeColonne = lignesAffectationsPreparees.slice(repartition);
+                          const ligneAffectation = (ligne, numero) => (
+                            <span key={ligne.cle} className="flex items-start gap-1.5 text-xs leading-5 text-jr-doux">
+                              <span className="shrink-0 font-semibold text-jr-lien">{numero}.</span>
+                              <span className="min-w-0 break-words"><strong className="font-semibold text-jr-texte">{ligne.agentNom}</strong><span className="mx-1 text-jr-faible">→</span>{ligne.quartier}</span>
+                            </span>
+                          );
+                          return (
+                            <>
+                              <div className="mt-1 space-y-1 sm:hidden">
+                                {lignesAffectationsPreparees.map((ligne, index) => ligneAffectation(ligne, index + 1))}
+                              </div>
+                              <div className="mt-1 hidden w-full min-w-0 gap-3 sm:flex">
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  {premiereColonne.map((ligne, index) => ligneAffectation(ligne, index + 1))}
+                                </div>
+                                {secondeColonne.length ? (
+                                  <>
+                                    <div className="w-px shrink-0 self-stretch bg-jr-bordure" aria-hidden="true" />
+                                    <div className="min-w-0 flex-1 space-y-1">
+                                      {secondeColonne.map((ligne, index) => ligneAffectation(ligne, repartition + index + 1))}
+                                    </div>
+                                  </>
+                                ) : null}
+                              </div>
+                            </>
+                          );
+                        })() : (
                           <span className="block text-xs text-jr-faible">Aucune affectation enregistrée pour cette journée.</span>
                         )}
                       </div>
@@ -1829,6 +1993,64 @@ function ControlesResponsable() {
                   </div>
                 )}
               </div>
+            </section>
+
+            <section id="descente-jour2" className="scroll-mt-6 rounded-xl border border-jr-bordure bg-jr-surface p-5 shadow-sm">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Cycle {selectedCycle?.numero} · {CAMPAIGN_STATUS_LABEL[activeCampaign.statut] || activeCampaign.statut}</p>
+                  <h3 className="mt-1 text-lg font-bold text-jr-titre">Jour 2 · Descente terrain</h3>
+                  <p className="mt-1 text-sm text-jr-faible">Première journée de contrôle · {dateLabel(selectedCycle?.descente, DATE_LONGUE)}. Les abonnés viennent des fokontany affectés au Jour 1 ; un nouvel index n’est pas nécessaire pour qu’ils apparaissent.</p>
+                </div>
+              </div>
+              <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+                {[
+                  ['Missions prévues', cycleStats.missions],
+                  ['Abonnés à visiter', cycleStats.abonnes],
+                  ['Compteurs concernés', cycleStats.compteurs],
+                  ['Visites réalisées', cycleStats.visites],
+                  ['Relevés enregistrés', cycleStats.releves],
+                  ['En attente de vérification', Math.max(cycleStats.releves - cycleStats.verifies, 0)],
+                ].map(([label, valeur]) => (
+                  <div key={label} className="rounded-md border border-jr-bordure bg-jr-eau-pale/40 px-3 py-2.5">
+                    <dt className="text-[11px] font-semibold uppercase tracking-wide text-jr-faible">{label}</dt>
+                    <dd className="mt-0.5 text-xl font-bold tabular-nums text-jr-titre">{valeur}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="mt-4">
+                <TableDossiersCycle dossiers={dossiersDuCycle} vide="Aucun abonné affecté à ce cycle. Vérifiez la préparation du Jour 1 et les fokontany choisis." />
+              </div>
+              <p className="mt-2 text-xs text-jr-faible">Une mission prévue n’est pas une visite réalisée : la date réelle n’apparaît qu’après l’enregistrement de la visite.</p>
+            </section>
+
+            <section id="finalisation-jour3" className="scroll-mt-6 rounded-xl border border-jr-bordure bg-jr-surface p-5 shadow-sm">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-jr-faible">Cycle {selectedCycle?.numero} · {CAMPAIGN_STATUS_LABEL[activeCampaign.statut] || activeCampaign.statut}</p>
+                  <h3 className="mt-1 text-lg font-bold text-jr-titre">Jour 3 · Finalisation</h3>
+                  <p className="mt-1 text-sm text-jr-faible">Vérification et finalisation des dossiers du Jour 2 · {dateLabel(selectedCycle?.finalisation, DATE_LONGUE)}. Les dossiers non visités restent affichés sans être comptés comme réalisés.</p>
+                </div>
+              </div>
+              <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+                {[
+                  ['Dossiers à finaliser', cycleStats.abonnes],
+                  ['Visites réalisées', cycleStats.visites],
+                  ['Relevés reçus', cycleStats.releves],
+                  ['Relevés vérifiés', cycleStats.verifies],
+                  ['Dossiers en attente', cycleStats.enAttente],
+                  ['Dossiers à compléter', cycleStats.aCompleter],
+                ].map(([label, valeur]) => (
+                  <div key={label} className="rounded-md border border-jr-bordure bg-jr-eau-pale/40 px-3 py-2.5">
+                    <dt className="text-[11px] font-semibold uppercase tracking-wide text-jr-faible">{label}</dt>
+                    <dd className="mt-0.5 text-xl font-bold tabular-nums text-jr-titre">{valeur}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="mt-4">
+                <TableDossiersCycle dossiers={dossiersDuCycle} vide="Aucun dossier à finaliser pour ce cycle." />
+              </div>
+              <p className="mt-2 text-xs text-jr-faible">La date prévue reste celle du Jour 2. La finalisation ne crée aucun second relevé et n’ajoute aucun index.</p>
             </section>
 
             <section className="grid gap-4 lg:grid-cols-2">

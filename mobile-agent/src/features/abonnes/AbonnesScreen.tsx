@@ -75,6 +75,18 @@ function extractAbonnes(response: unknown, depth = 0): AgentAbonne[] {
   return [];
 }
 
+const MOIS_ENTREE_LIBELLES: Record<string, string> = {
+  '2026-09': 'Septembre 2026',
+  '2026-10': 'Octobre 2026',
+  '2026-11': 'Novembre 2026',
+  '2026-12': 'Décembre 2026',
+};
+
+function formatMoisEntree(value: unknown): string {
+  const cle = String(value ?? '').slice(0, 7);
+  return MOIS_ENTREE_LIBELLES[cle] || 'Non déterminé';
+}
+
 function formatDate(value: unknown): string {
   if (!value) {
     return 'Aucun relevé';
@@ -319,6 +331,11 @@ export default function AbonnesScreen() {
             <FieldRow
               label="Compteurs associés"
               value={item.nombre_compteurs ?? 0}
+            />
+
+            <FieldRow
+              label="Entrée dans le suivi"
+              value={formatMoisEntree(item.mois_entree)}
             />
 
             <FieldRow

@@ -68,7 +68,10 @@ function classificationPourReleve(releve, historique) {
     };
   }
 
-  if (historique.length < NOMBRE_RELEVES_REFERENCE) {
+  // L'historique insuffisant ne doit JAMAIS désactiver les contrôles immédiats.
+  // Lorsqu'aucun historique valide n'est disponible, on conserve une information
+  // de suivi sans classification statistique.
+  if (historique.length === 0) {
     return {
       type: 'INFO_HISTORIQUE_INSUFFISANT',
       classification: 'HISTORIQUE_INSUFFISANT',
@@ -76,7 +79,7 @@ function classificationPourReleve(releve, historique) {
       consommation,
       reference: null,
       variation: null,
-      message: `Le relevé du compteur ${releve.numero_compteur || 'non renseigné'} de l'abonné ${nomAbonne(releve)} a été enregistré. Seuls ${historique.length} relevé(s) historique(s) valide(s) sont disponibles ; ${NOMBRE_RELEVES_REFERENCE} sont nécessaires pour classer la consommation de façon fiable. Consommation actuelle : ${arrondir(consommation).toFixed(2)} ${unite(releve.type_compteur)}.`,
+      message: `Le relevé du compteur ${releve.numero_compteur || 'non renseigné'} de l'abonné ${nomAbonne(releve)} a été enregistré. Aucun relevé historique valide n'est disponible ; ${NOMBRE_RELEVES_REFERENCE} sont nécessaires pour classer la consommation de façon fiable. Consommation actuelle : ${arrondir(consommation).toFixed(2)} ${unite(releve.type_compteur)}.`,
     };
   }
 
@@ -90,20 +93,22 @@ function classificationPourReleve(releve, historique) {
       : null;
   }).filter((value) => value !== null);
 
-  if (moyennesJournalieres.length < NOMBRE_RELEVES_REFERENCE) {
+  if (moyennesJournalieres.length === 0) {
     return {
-      type: 'INFO_HISTORIQUE_INSUFFISANT',
-      classification: 'HISTORIQUE_INSUFFISANT',
+      type: 'INFO_RELEVE_A_VERIFIER',
+      classification: 'A_VERIFIER',
       niveau: null,
       consommation,
       reference: null,
       variation: null,
-      message: `Le relevé du compteur ${releve.numero_compteur || 'non renseigné'} de l'abonné ${nomAbonne(releve)} a été enregistré, mais les trois consommations historiques ne peuvent pas être comparées sur des périodes valides.`,
+      message: `Le relevé du compteur ${releve.numero_compteur || 'non renseigné'} de l'abonné ${nomAbonne(releve)} a été enregistré, mais les consommations historiques ne peuvent pas être comparées sur des périodes valides.`,
     };
   }
 
+  // Utilise les données réellement disponibles (1 à 3), sans inventer de moyenne.
+  const nombreReferencesUtilisees = moyennesJournalieres.length;
   const moyenneParJour = moyennesJournalieres.reduce((sum, item) => sum + item, 0)
-    / NOMBRE_RELEVES_REFERENCE;
+    / nombreReferencesUtilisees;
   const referenceBrute = moyenneParJour * dureeJours;
 
   if (!Number.isFinite(referenceBrute) || referenceBrute <= 0) {
@@ -125,7 +130,21 @@ function classificationPourReleve(releve, historique) {
   const numero = releve.numero_compteur || 'non renseigné';
   const mesure = unite(releve.type_compteur);
 
+  const historiqueLimite = historique.length < NOMBRE_RELEVES_REFERENCE;
+
   if (Math.abs(variationBrute) < SEUIL_ANOMALIE) {
+    // Classification statistique fiable uniquement avec 3 relevés valides.
+    if (historiqueLimite) {
+      return {
+        type: 'INFO_HISTORIQUE_INSUFFISANT',
+        classification: 'HISTORIQUE_INSUFFISANT',
+        niveau: null,
+        consommation,
+        reference,
+        variation,
+        message: `Le relevé du compteur ${numero} de l'abonné ${nom} a été enregistré. Consommation actuelle : ${arrondir(consommation).toFixed(2)} ${mesure}. Historique disponible : ${historique.length}/${NOMBRE_RELEVES_REFERENCE} relevé(s) valide(s). La variation actuelle (${variation > 0 ? '+' : ''}${variation.toFixed(2)} %) ne dépasse pas le seuil de suivi, mais l'historique disponible ne permet pas encore une classification statistique fiable. Cette situation ne constitue pas, à elle seule, une anomalie.`,
+      };
+    }
     return {
       type: 'INFO_CONSOMMATION_NORMALE',
       classification: 'NORMALE',
@@ -148,6 +167,9 @@ function classificationPourReleve(releve, historique) {
   const priorité = niveau === 'CRITIQUE'
     ? ' Une vérification prioritaire est nécessaire.'
     : ' Une vérification adaptée est recommandée.';
+  const mentionHistoriqueLimite = historiqueLimite
+    ? ' Historique limité : la classification statistique reste à confirmer. Les contrôles de cohérence et les anomalies détectées restent consultables.'
+    : '';
 
   return {
     type,
@@ -156,7 +178,7 @@ function classificationPourReleve(releve, historique) {
     consommation,
     reference,
     variation,
-    message: `${classification.replace('_', ' ').toLowerCase()} ${niveau.toLowerCase()} détectée pour le compteur ${numero} de l'abonné ${nom}. Consommation actuelle : ${arrondir(consommation).toFixed(2)} ${mesure}. Référence historique comparable : ${reference.toFixed(2)} ${mesure}. La consommation est ${sens} de ${Math.abs(variation).toFixed(2)} % par rapport à la référence.${priorité}`,
+    message: `${classification.replace('_', ' ').toLowerCase()} ${niveau.toLowerCase()} détectée pour le compteur ${numero} de l'abonné ${nom}. Consommation actuelle : ${arrondir(consommation).toFixed(2)} ${mesure}. Référence historique comparable : ${reference.toFixed(2)} ${mesure}. La consommation est ${sens} de ${Math.abs(variation).toFixed(2)} % par rapport à la référence.${priorité}${mentionHistoriqueLimite}`,
   };
 }
 
@@ -359,7 +381,7 @@ async function synchroniserNotificationSuiviReleve(releveId) {
           ? `Suivi de consommation — Historique insuffisant — ${releve.numero_compteur || 'Compteur'}`
           : resultat.classification === 'A_VERIFIER'
             ? `Suivi de consommation — Vérification nécessaire — ${releve.numero_compteur || 'Compteur'}`
-            : `${resultat.niveau || 'ATTENTION'} — ${resultat.classification.replace('_', ' ')} — ${releve.numero_compteur || 'Compteur'}`,
+            : `Anomalie de consommation détectée — ${releve.numero_compteur || 'Compteur'}`,
       resultat.message,
       anomalieId,
       id,

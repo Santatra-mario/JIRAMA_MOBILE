@@ -111,6 +111,34 @@ function formatNumber(
 }
 
 
+// Une consommation absente ne doit jamais devenir 0 :
+// Number(null) et Number(undefined) valent 0 en JavaScript.
+function formatConsommation(
+  value,
+  type
+) {
+  const unite =
+    getUnite(type);
+
+  if (
+    value === null ||
+    value === undefined ||
+    value === ''
+  ) {
+    return `Non calculée`;
+  }
+
+  const number =
+    Number(value);
+
+  if (!Number.isFinite(number)) {
+    return `Non calculée`;
+  }
+
+  return `${formatNumber(number)} ${unite}`;
+}
+
+
 function formatVariation(
   value
 ) {
@@ -1804,7 +1832,7 @@ function AnomaliesPage() {
 
             <p>
               Référence :
-              moyenne des 3 relevés précédents
+              moyenne des relevés précédents disponibles
             </p>
           </div>
 
@@ -1884,7 +1912,11 @@ function AnomaliesPage() {
                       </th>
 
                       <th className="px-5 py-4 font-semibold">
-                        Référence
+                        Référence abonné
+                      </th>
+
+                      <th className="px-5 py-4 font-semibold">
+                        Moyenne de référence
                       </th>
 
                       <th className="px-5 py-4 font-semibold">
@@ -1944,6 +1976,13 @@ function AnomaliesPage() {
                                 'SURCONSOMMATION'
                                   ? 'Surconsommation'
                                   : 'Sous-consommation'}
+                              </p>
+
+                              <p className="mt-0.5 text-[11px] text-jr-faible">
+                                {anomalie.origine_detection ===
+                                'CONSOMMATION_NULLE'
+                                  ? 'Détection : consommation nulle'
+                                  : 'Détection : historique du compteur'}
                               </p>
                             </td>
 
@@ -2023,18 +2062,41 @@ function AnomaliesPage() {
 
                             <td className="px-5 py-4">
                               <p className="font-bold text-jr-texte">
-                                {formatNumber(
-                                  anomalie.valeur
-                                )}{' '}
-                                {getUnite(
+                                {formatConsommation(
+                                  anomalie
+                                    .consommation,
                                   anomalie
                                     .type_compteur
                                 )}
                               </p>
+
+                              {anomalie.ancien_index != null &&
+                                anomalie.nouvel_index != null && (
+                                  <p className="mt-1 text-xs text-jr-faible">
+                                    {formatNumber(
+                                      anomalie.ancien_index
+                                    )}{' '}
+                                    →{' '}
+                                    {formatNumber(
+                                      anomalie.nouvel_index
+                                    )}
+                                  </p>
+                                )}
                             </td>
 
 
-                            {/* RÉFÉRENCE */}
+                            {/* RÉFÉRENCE ABONNÉ */}
+
+                            <td className="px-5 py-4">
+                              <p className="font-mono text-sm font-semibold text-jr-doux">
+                                {anomalie
+                                  .numero_abonne ||
+                                  '—'}
+                              </p>
+                            </td>
+
+
+                            {/* MOYENNE DE RÉFÉRENCE */}
 
                             <td className="px-5 py-4">
                               <p className="font-medium text-jr-doux">
@@ -2049,7 +2111,7 @@ function AnomaliesPage() {
                               </p>
 
                               <p className="mt-1 text-xs text-jr-faible">
-                                3 relevés précédents
+                                Moyenne des relevés précédents
                               </p>
                             </td>
 
@@ -2217,10 +2279,8 @@ function AnomaliesPage() {
                       </p>
 
                       <p className="mt-2 font-bold text-jr-texte">
-                        {formatNumber(
-                          selected.valeur
-                        )}{' '}
-                        {getUnite(
+                        {formatConsommation(
+                          selected.consommation,
                           selected.type_compteur
                         )}
                       </p>
@@ -2229,18 +2289,33 @@ function AnomaliesPage() {
 
                     <div className="rounded-lg border border-jr-bordure bg-jr-champ p-4">
                       <p className="text-xs font-semibold text-jr-faible">
-                        Référence
+                        Référence abonné
                       </p>
 
-                      <p className="mt-2 font-bold text-jr-texte">
-                        {formatNumber(
-                          selected.valeur_reference
-                        )}{' '}
-                        {getUnite(
-                          selected.type_compteur
-                        )}
+                      <p className="mt-2 font-mono font-bold text-jr-texte">
+                        {selected.numero_abonne || '—'}
                       </p>
                     </div>
+                  </div>
+
+
+                  <div className="rounded-lg border border-jr-bordure bg-jr-champ p-4">
+                    <p className="text-xs font-semibold text-jr-faible">
+                      Moyenne de référence
+                    </p>
+
+                    <p className="mt-2 font-bold text-jr-texte">
+                      {formatNumber(
+                        selected.valeur_reference
+                      )}{' '}
+                      {getUnite(
+                        selected.type_compteur
+                      )}
+                    </p>
+
+                    <p className="mt-1 text-xs text-jr-faible">
+                      Moyenne des relevés précédents du même compteur
+                    </p>
                   </div>
 
 

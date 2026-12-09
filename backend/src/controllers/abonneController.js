@@ -167,7 +167,41 @@ async function getAbonnes(req, res) {
         statut,
         created_at,
         updated_at,
-        ${adresseAbonneSql('abonnes')} AS adresse_complete
+        ${adresseAbonneSql('abonnes')} AS adresse_complete,
+        /* Mois d'entrée réel dans le suivi : première mission réellement
+           exécutée (descente), sinon premier relevé enregistré. Aucune
+           mission planifiée ou future n'est prise en compte. */
+        COALESCE(
+          (
+            SELECT MIN(COALESCE(mc.date_visite_reelle, mc.date_prevue))
+            FROM missions_controle mc
+            WHERE mc.abonne_id = abonnes.id
+              AND mc.statut = 'TERMINEE'
+          ),
+          (
+            SELECT MIN(r.date_releve)
+            FROM releves r
+            INNER JOIN compteurs c ON c.id = r.compteur_id
+            WHERE c.abonne_id = abonnes.id
+          )
+        )::date AS date_entree_suivi,
+        to_char(
+          COALESCE(
+            (
+              SELECT MIN(COALESCE(mc.date_visite_reelle, mc.date_prevue))
+              FROM missions_controle mc
+              WHERE mc.abonne_id = abonnes.id
+                AND mc.statut = 'TERMINEE'
+            ),
+            (
+              SELECT MIN(r.date_releve)
+              FROM releves r
+              INNER JOIN compteurs c ON c.id = r.compteur_id
+              WHERE c.abonne_id = abonnes.id
+            )
+          ),
+          'YYYY-MM'
+        ) AS mois_entree
       FROM abonnes
       WHERE LOWER(TRIM(statut)) <> 'supprime'
       ORDER BY id DESC

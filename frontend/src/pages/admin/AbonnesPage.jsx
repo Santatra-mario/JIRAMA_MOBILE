@@ -33,6 +33,33 @@ const FILTRES = [
   { valeur: 'inactif', libelle: 'Inactifs' },
 ];
 
+/* Classement mensuel : un abonné appartient à un seul groupe, celui de sa
+   première entrée effective dans le suivi (première mission exécutée ou
+   premier relevé enregistré), et non celui de son dernier relevé. */
+const ORDRE_MOIS_ENTREE = ['2026-09', '2026-10', '2026-11', '2026-12'];
+
+const MOIS_ENTREE = [
+  { valeur: '', libelle: 'Tous les mois' },
+  { valeur: '2026-09', libelle: 'Septembre' },
+  { valeur: '2026-10', libelle: 'Octobre' },
+  { valeur: '2026-11', libelle: 'Novembre' },
+  { valeur: '2026-12', libelle: 'Décembre' },
+];
+
+const LIBELLES_MOIS_ENTREE = {
+  '2026-09': 'Entrés en septembre 2026',
+  '2026-10': 'Entrés en octobre 2026',
+  '2026-11': 'Entrés en novembre 2026',
+  '2026-12': 'Entrés en décembre 2026 (jusqu’au 08/12)',
+};
+
+const LIBELLES_MOIS_COURTS = {
+  '2026-09': 'Septembre 2026',
+  '2026-10': 'Octobre 2026',
+  '2026-11': 'Novembre 2026',
+  '2026-12': 'Décembre 2026',
+};
+
 const formatNombre = (n) => Number(n || 0).toLocaleString('fr-FR');
 const estAbonneSupprime = (abonne) =>
   String(abonne?.statut || '').trim().toLowerCase() === 'supprime';
@@ -210,6 +237,7 @@ function AbonnesPage() {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [moisFilter, setMoisFilter] = useState('');
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAbonne, setEditingAbonne] = useState(null);
@@ -351,10 +379,48 @@ function AbonnesPage() {
   const filteredAbonnes = useMemo(
     () =>
       recherches.filter(
-        (abonne) => !statusFilter || abonne.statut === statusFilter
+        (abonne) =>
+          (!statusFilter || abonne.statut === statusFilter) &&
+          (!moisFilter || abonne.mois_entree === moisFilter)
       ),
-    [recherches, statusFilter]
+    [recherches, statusFilter, moisFilter]
   );
+
+  // Groupes mensuels : chaque abonné n'apparaît que dans un seul groupe.
+  const groupesMois = useMemo(() => {
+    const parMois = new Map();
+
+    filteredAbonnes.forEach((abonne) => {
+      const cle = ORDRE_MOIS_ENTREE.includes(abonne.mois_entree)
+        ? abonne.mois_entree
+        : 'inconnu';
+      if (!parMois.has(cle)) parMois.set(cle, []);
+      parMois.get(cle).push(abonne);
+    });
+
+    const rang = (cle) =>
+      cle === 'inconnu' ? 99 : ORDRE_MOIS_ENTREE.indexOf(cle);
+
+    return [...parMois.entries()]
+      .sort((a, b) => rang(a[0]) - rang(b[0]))
+      .map(([cle, liste]) => ({
+        cle,
+        libelle: LIBELLES_MOIS_ENTREE[cle] || 'Mois d’entrée non déterminé',
+        abonnes: [...liste].sort((a, b) =>
+          String(a.numero_abonne || '').localeCompare(String(b.numero_abonne || ''))
+        ),
+      }));
+  }, [filteredAbonnes]);
+
+  const compteursMois = useMemo(() => {
+    const compteurs = { '': recherches.length };
+    ORDRE_MOIS_ENTREE.forEach((mois) => {
+      compteurs[mois] = recherches.filter(
+        (abonne) => abonne.mois_entree === mois
+      ).length;
+    });
+    return compteurs;
+  }, [recherches]);
 
   // Compteurs globaux (bande d'indicateurs)
   const total = abonnesVisibles.length;
@@ -377,6 +443,7 @@ function AbonnesPage() {
   const resetFiltres = () => {
     setSearch('');
     setStatusFilter('');
+    setMoisFilter('');
   };
 
   /* ======================================================
@@ -1005,6 +1072,49 @@ function AbonnesPage() {
             </div>
           </section>
 
+          {/* CLASSEMENT MENSUEL DES ABONNÉS */}
+          <section className="mb-4 flex flex-col gap-2">
+            <p className="text-xs font-medium uppercase tracking-wide text-jr-faible">
+              Mois d’entrée dans le suivi
+            </p>
+
+            <div
+              role="group"
+              aria-label="Filtrer par mois d’entrée dans le suivi"
+              className="jr-verre inline-flex flex-wrap self-start rounded-md border border-jr-bordure p-0.5"
+            >
+              {MOIS_ENTREE.map((mois) => {
+                const actif = moisFilter === mois.valeur;
+
+                return (
+                  <button
+                    key={mois.valeur || 'tous'}
+                    type="button"
+                    aria-pressed={actif}
+                    onClick={() => setMoisFilter(mois.valeur)}
+                    className="inline-flex items-center gap-2 rounded px-3.5 py-2 text-sm font-medium transition-colors motion-reduce:transition-none"
+                    style={
+                      actif
+                        ? {
+                            backgroundColor: 'var(--jr-elec)',
+                            color: '#ffffff',
+                          }
+                        : { color: 'var(--jr-texte-doux)' }
+                    }
+                  >
+                    {mois.libelle}
+                    <span
+                      className="text-xs tabular-nums"
+                      style={{ opacity: actif ? 0.85 : 0.7 }}
+                    >
+                      {formatNombre(compteursMois[mois.valeur])}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* LISTE */}
           <section className="jr-verre overflow-hidden rounded-lg border border-jr-bordure shadow-sm">
             <div className="flex items-center justify-between border-b border-jr-bordure px-5 py-3.5 sm:px-6">
@@ -1073,8 +1183,20 @@ function AbonnesPage() {
                     </tr>
                   </thead>
 
-                  <tbody className="divide-y divide-jr-bordure">
-                    {filteredAbonnes.map((abonne, index) => (
+                  {groupesMois.map((groupe) => (
+                    <tbody key={groupe.cle} className="divide-y divide-jr-bordure">
+                      <tr className="bg-[var(--jr-eau-pale)]">
+                        <th
+                          scope="colgroup"
+                          colSpan={5}
+                          className="px-5 py-2 text-left text-xs font-semibold text-jr-faible"
+                        >
+                          {groupe.libelle} · {formatNombre(groupe.abonnes.length)} abonné
+                          {groupe.abonnes.length > 1 ? 's' : ''}
+                        </th>
+                      </tr>
+
+                      {groupe.abonnes.map((abonne, index) => (
                       <tr
                         key={abonne.id}
                         className="jr-entree group transition-colors hover:bg-[var(--jr-eau-pale)] focus-within:bg-[var(--jr-eau-pale)] motion-reduce:transition-none"
@@ -1130,8 +1252,9 @@ function AbonnesPage() {
                           />
                         </td>
                       </tr>
-                    ))}
-                  </tbody>
+                      ))}
+                    </tbody>
+                  ))}
                 </table>
               </div>
             )}
@@ -1170,6 +1293,13 @@ function AbonnesPage() {
                       </p>
                       <p className="mt-0.5 text-xs text-jr-faible">
                         {abonne.adresse_complete || 'Pas d’adresse'}
+                      </p>
+                      <p
+                        className="mt-1 text-xs font-medium"
+                        style={{ color: 'var(--jr-eau)' }}
+                      >
+                        Entrée dans le suivi :{' '}
+                        {LIBELLES_MOIS_COURTS[abonne.mois_entree] || '—'}
                       </p>
                     </div>
 

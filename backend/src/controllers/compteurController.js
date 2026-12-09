@@ -243,6 +243,37 @@ async function createCompteur(req, res) {
       });
     }
 
+    /*
+    ========================================================
+    RÈGLE MÉTIER : UN COMPTEUR ACTIF PAR SERVICE
+    Un abonné possède au plus un compteur d’eau actif et un
+    compteur d’électricité actif, donc deux compteurs au total.
+    ========================================================
+    */
+    if (statutNettoye === 'ACTIF') {
+      const compteurActif = await pool.query(
+        `
+        SELECT numero_compteur
+        FROM compteurs
+        WHERE abonne_id = $1
+          AND type = $2
+          AND statut = 'ACTIF'
+        LIMIT 1
+        `,
+        [abonneId, typeNettoye]
+      );
+
+      if (compteurActif.rows.length > 0) {
+        return res.status(409).json({
+          status: 'error',
+          message:
+            `Cet abonné possède déjà un compteur ${typeNettoye === 'EAU' ? 'd’eau' : 'd’électricité'} actif ` +
+            `(${compteurActif.rows[0].numero_compteur}). Un abonné ne peut avoir qu’un compteur actif ` +
+            'par service : désactivez l’ancien compteur avant d’en créer un nouveau.',
+        });
+      }
+    }
+
     const result = await pool.query(
       `
       INSERT INTO compteurs
@@ -439,6 +470,32 @@ async function updateCompteur(req, res) {
         message:
           'Ce numéro de compteur est déjà utilisé.',
       });
+    }
+
+    /* Même règle qu’à la création : pas deux compteurs ACTIF du même service. */
+    if (statutNettoye === 'ACTIF') {
+      const compteurActif = await pool.query(
+        `
+        SELECT numero_compteur
+        FROM compteurs
+        WHERE abonne_id = $1
+          AND type = $2
+          AND statut = 'ACTIF'
+          AND id <> $3
+        LIMIT 1
+        `,
+        [abonneId, typeNettoye, id]
+      );
+
+      if (compteurActif.rows.length > 0) {
+        return res.status(409).json({
+          status: 'error',
+          message:
+            `Cet abonné possède déjà un compteur ${typeNettoye === 'EAU' ? 'd’eau' : 'd’électricité'} actif ` +
+            `(${compteurActif.rows[0].numero_compteur}). Un abonné ne peut avoir qu’un compteur actif ` +
+            'par service.',
+        });
+      }
     }
 
     const result = await pool.query(

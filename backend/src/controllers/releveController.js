@@ -947,8 +947,9 @@ async function createReleve(
 
         return res.status(400).json({
           status: 'error',
+          code: 'INDEX_INCOHERENT',
           message:
-            'Le nouvel index doit être supérieur ou égal au dernier index enregistré pour ce compteur.',
+            'Incohérence d’index : le nouvel index est inférieur au dernier index enregistré pour ce compteur. Une vérification est nécessaire (compteur remplacé, remise à zéro ou inversion de chiffres). Aucune consommation n’est enregistrée.',
         });
       }
     }

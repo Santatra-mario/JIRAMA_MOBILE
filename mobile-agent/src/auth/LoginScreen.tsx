@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -57,7 +57,7 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
       setError(
         caughtError instanceof Error
           ? caughtError.message
-          : 'Connexion impossible. VÃ©rifiez vos identifiants et rÃ©essayez.',
+          : 'Connexion impossible. Vérifiez vos identifiants et réessayez.',
       );
     } finally {
       setLoading(false);
@@ -98,24 +98,24 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
             </View>
 
             <View style={styles.heroCopy}>
-              <Text style={styles.eyebrow}>ESPACE PROFESSIONNEL Â· ANTSIRABE</Text>
+              <Text style={styles.eyebrow}>ESPACE PROFESSIONNEL · ANTSIRABE</Text>
               <Text style={[styles.heroTitle, compactHeight && styles.heroTitleCompact]}>
                 Le suivi terrain, simplement.
               </Text>
               <Text style={styles.heroText}>
-                Consultez les missions affectÃ©es, vÃ©rifiez les compteurs et transmettez les relevÃ©s depuis votre espace Agent.
+                Consultez les missions affectées, vérifiez les compteurs et transmettez les relevés depuis votre espace Agent.
               </Text>
             </View>
 
             <View style={styles.heroPills}>
-              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>ðŸ“Ÿ</Text><Text style={styles.heroPillText}>RelevÃ©s</Text></View>
-              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>ðŸŽ¯</Text><Text style={styles.heroPillText}>Missions</Text></View>
-              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>ðŸ”Ž</Text><Text style={styles.heroPillText}>ContrÃ´les</Text></View>
+              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>📋</Text><Text style={styles.heroPillText}>Relevés</Text></View>
+              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>🎯</Text><Text style={styles.heroPillText}>Missions</Text></View>
+              <View style={styles.heroPill}><Text style={styles.heroPillEmoji}>🔎</Text><Text style={styles.heroPillText}>Contrôles</Text></View>
             </View>
 
             <View style={styles.accessLine}>
               <View style={styles.accessDot} />
-              <Text style={styles.accessText}>AccÃ¨s rÃ©servÃ© aux Agents autorisÃ©s</Text>
+              <Text style={styles.accessText}>Accès réservé aux Agents autorisés</Text>
             </View>
           </View>
 
@@ -135,12 +135,12 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
                 <Text style={styles.formTitle}>Connexion Agent</Text>
                 <Text style={styles.formSubtitle}>Utilisez vos identifiants habituels.</Text>
               </View>
-              <View style={styles.lockIcon}><Text style={styles.lockEmoji}>ðŸ”</Text></View>
+              <View style={styles.lockIcon}><Text style={styles.lockEmoji}>🔐</Text></View>
             </View>
 
             {!!offlineWarning && (
               <View style={styles.warningBox}>
-                <Text style={styles.warningTitle}>âš ï¸ Serveur momentanÃ©ment inaccessible</Text>
+                <Text style={styles.warningTitle}>⚠️ Serveur momentanément inaccessible</Text>
                 <Text style={styles.warningText}>{offlineWarning}</Text>
               </View>
             )}
@@ -209,20 +209,20 @@ export default function LoginScreen({ offlineWarning }: LoginScreenProps) {
               {loading ? (
                 <ActivityIndicator color="#FFFFFF" />
               ) : (
-                <Text style={styles.submitText}>Se connecter  â†’</Text>
+                <Text style={styles.submitText}>Se connecter →</Text>
               )}
             </Pressable>
 
             <View style={styles.securityRow}>
-              <Text style={styles.securityEmoji}>ðŸ›¡ï¸</Text>
-              <Text style={styles.securityText}>Connexion sÃ©curisÃ©e Â· Session Agent</Text>
+              <Text style={styles.securityEmoji}>🛡️</Text>
+              <Text style={styles.securityText}>Connexion sécurisée · Session Agent</Text>
             </View>
           </Animated.View>
 
           <View style={styles.footer}>
-            <Text style={styles.footerBrand}>JIRAMA Â· Jiro sy Rano Malagasy</Text>
-            <Text style={styles.footerText}>Assistance clientÃ¨le : 547 Â· service-client@jirama.mg</Text>
-            <Text style={styles.footerText}>149, rue Rainandriamampandry Â· Antananarivo Â· Madagascar</Text>
+            <Text style={styles.footerBrand}>JIRAMA · Jiro sy Rano Malagasy</Text>
+            <Text style={styles.footerText}>Assistance clientèle : 547 · service-client@jirama.mg</Text>
+            <Text style={styles.footerText}>149, rue Rainandriamampandry · Antananarivo · Madagascar</Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

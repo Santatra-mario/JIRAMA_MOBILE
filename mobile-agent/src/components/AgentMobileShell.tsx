@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Pressable,
@@ -29,27 +29,27 @@ type AgentMobileShellProps = {
   children: ReactNode;
   userName?: string;
   notificationCount?: number;
-  /** ID rÃ©el de la derniÃ¨re notification, fourni par le service existant si disponible. */
+  /** ID réel de la dernière notification, fourni par le service existant si disponible. */
   latestNotificationId?: string | number | null;
   onNotificationsPress?: () => void;
   connectionState?: AgentConnectionState;
 };
 
 const CONNECTION_LABEL: Record<AgentConnectionState, string> = {
-  connected: 'Serveur connectÃ©',
+  connected: 'Serveur connecté',
   offline: 'Hors connexion',
-  checking: 'VÃ©rification de la connexionâ€¦',
-  unknown: 'Ã‰tat du serveur non vÃ©rifiÃ©',
+  checking: 'Vérification de la connexion…',
+  unknown: 'État du serveur non vérifié',
 };
 
 /**
- * Coque responsive partagÃ©e de l'espace Agent.
- * Ce composant ne crÃ©e aucune route et n'appelle aucune API mÃ©tier.
- * La navigation, le compteur de notifications et l'Ã©tat rÃ©seau proviennent du parent.
+ * Coque responsive partagée de l'espace Agent.
+ * Ce composant ne crée aucune route et n'appelle aucune API métier.
+ * La navigation, le compteur de notifications et l'état réseau proviennent du parent.
  */
 export default function AgentMobileShell({
   title,
-  subtitle = 'JIRAMA ANTSIRABE Â· ESPACE AGENT',
+  subtitle = 'JIRAMA ANTSIRABE · ESPACE AGENT',
   activeKey,
   items,
   onNavigate,
@@ -76,7 +76,7 @@ export default function AgentMobileShell({
       previousNotificationId.current !== undefined &&
       latestNotificationId !== previousNotificationId.current;
 
-    // Ne dÃ©clenche pas d'alerte au premier chargement ni lorsque le compteur diminue.
+    // Ne déclenche pas d'alerte au premier chargement ni lorsque le compteur diminue.
     if (countIncreased || hasNewNotificationId) {
       setAlertVisible(true);
     }
@@ -116,7 +116,7 @@ export default function AgentMobileShell({
               accessibilityRole="button"
               accessibilityLabel="Ouvrir le menu Agent"
             >
-              <Text style={styles.railMenuEmoji}>â˜°</Text>
+              <Text style={styles.railMenuEmoji}>☰</Text>
             </Pressable>
             <ScrollView
               showsVerticalScrollIndicator={false}
@@ -146,7 +146,7 @@ export default function AgentMobileShell({
                 accessibilityRole="button"
                 accessibilityLabel="Afficher toutes les rubriques"
               >
-                <Text style={styles.mobileMenuText}>â˜°</Text>
+                <Text style={styles.mobileMenuText}>☰</Text>
               </Pressable>
             ) : null}
             <View style={styles.titleBlock}>
@@ -160,7 +160,7 @@ export default function AgentMobileShell({
                 accessibilityRole="button"
                 accessibilityLabel={`Notifications, ${notificationCount} non lues`}
               >
-                <Text style={styles.notificationEmoji}>ðŸ””</Text>
+                <Text style={styles.notificationEmoji}>🔔</Text>
                 {notificationCount > 0 ? (
                   <View style={styles.notificationBadge}>
                     <Text style={styles.notificationBadgeText}>
@@ -182,7 +182,7 @@ export default function AgentMobileShell({
 
           {alertVisible && notificationCount > 0 ? (
             <View style={styles.alertBanner} accessibilityRole="alert">
-              <Text style={styles.alertEmoji}>ðŸ””</Text>
+              <Text style={styles.alertEmoji}>🔔</Text>
               <View style={styles.alertTextBlock}>
                 <Text style={styles.alertTitle}>Nouvelle notification</Text>
                 <Text style={styles.alertText}>
@@ -205,16 +205,16 @@ export default function AgentMobileShell({
                 accessibilityRole="button"
                 accessibilityLabel="Fermer l'alerte"
               >
-                <Text style={styles.alertCloseText}>Ã—</Text>
+                <Text style={styles.alertCloseText}>×</Text>
               </Pressable>
             </View>
           ) : null}
 
           <View style={styles.pageContent}>{children}</View>
           <View style={styles.footer}>
-            <Text style={styles.footerBrand}>JIRAMA Â· Jiro sy Rano Malagasy</Text>
-            <Text style={styles.footerLine}>Assistance : 547 Â· service-client@jirama.mg</Text>
-            <Text style={styles.footerSmall}>Au service de tous pour un dÃ©veloppement durable.</Text>
+            <Text style={styles.footerBrand}>JIRAMA · Jiro sy Rano Malagasy</Text>
+            <Text style={styles.footerLine}>Assistance : 547 · service-client@jirama.mg</Text>
+            <Text style={styles.footerSmall}>Au service de tous pour un développement durable.</Text>
           </View>
         </View>
 
@@ -230,10 +230,10 @@ export default function AgentMobileShell({
               <View style={styles.overlayHeader}>
                 <View>
                   <Text style={styles.overlayBrand}>JIRAMA</Text>
-                  <Text style={styles.overlayCaption}>ESPACE AGENT Â· ANTSIRABE</Text>
+                  <Text style={styles.overlayCaption}>ESPACE AGENT · ANTSIRABE</Text>
                 </View>
                 <Pressable onPress={() => setMenuOpen(false)} style={styles.overlayClose}>
-                  <Text style={styles.overlayCloseText}>Ã—</Text>
+                  <Text style={styles.overlayCloseText}>×</Text>
                 </Pressable>
               </View>
               <ScrollView contentContainerStyle={styles.overlayItems}>

@@ -11,11 +11,19 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('fr-FR');
 }
 
+// Une valeur absente ne doit jamais devenir 0 : Number(null) vaut 0.
 function formatNumber(value) {
+  if (value === null || value === undefined || value === '') return '—';
   const n = Number(value);
   return Number.isFinite(n)
     ? n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    : '0,00';
+    : '—';
+}
+
+function formatConsommation(value, unite) {
+  if (value === null || value === undefined || value === '') return 'Non calculée';
+  const texte = formatNumber(value);
+  return texte === '—' ? 'Non calculée' : `${texte} ${unite}`;
 }
 
 function levelClass(value) {
@@ -177,8 +185,9 @@ export default function ResponsableAnomaliesPage() {
                     <th className="px-5 py-3">Compteur</th>
                     <th className="px-5 py-3">Abonné</th>
                     <th className="px-5 py-3">Type</th>
-                    <th className="px-5 py-3">Valeur</th>
-                    <th className="px-5 py-3">Référence</th>
+                    <th className="px-5 py-3">Consommation</th>
+                    <th className="px-5 py-3">Référence abonné</th>
+                    <th className="px-5 py-3">Moyenne de référence</th>
                     <th className="px-5 py-3">Variation</th>
                     <th className="px-5 py-3">Niveau</th>
                     <th className="px-5 py-3">Statut</th>
@@ -193,7 +202,8 @@ export default function ResponsableAnomaliesPage() {
                         {[item.abonne_prenom, item.abonne_nom].filter(Boolean).join(' ') || item.numero_abonne || '—'}
                       </td>
                       <td className="px-5 py-4 text-slate-600">{item.type_anomalie || '—'}</td>
-                      <td className="px-5 py-4 font-semibold">{formatNumber(item.valeur)} {item.unite}</td>
+                      <td className="px-5 py-4 font-semibold">{formatConsommation(item.consommation, item.unite)}</td>
+                      <td className="px-5 py-4 font-mono text-slate-700">{item.numero_abonne || '—'}</td>
                       <td className="px-5 py-4 text-slate-600">{formatNumber(item.valeur_reference)} {item.unite}</td>
                       <td className="px-5 py-4 font-bold">{formatNumber(Math.abs(item.variation))} %</td>
                       <td className="px-5 py-4">

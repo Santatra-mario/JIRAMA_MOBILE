@@ -26,6 +26,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 
 import axiosClient from '../../api/axiosClient.js';
+import RelevesParMois from '../../components/releves/RelevesParMois.jsx';
 import Sidebar from '../../components/admin/Sidebar.jsx';
 import Header from '../../components/admin/Header.jsx';
 import AdminShell from '../../components/admin/AdminShell.jsx';
@@ -53,9 +54,12 @@ function formatDate(value) {
     return '—';
   }
 
-  const date = new Date(
-    `${String(value).slice(0, 10)}T00:00:00`
-  );
+  /* Les dates PostgreSQL arrivent en ISO UTC : conversion en jour local pour
+     afficher la date réelle du relevé, sans décalage d'un jour. */
+  const texte = String(value);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(texte)
+    ? new Date(`${texte}T00:00:00`)
+    : new Date(texte);
 
   if (Number.isNaN(date.getTime())) {
     return '—';
@@ -82,7 +86,22 @@ function toInputDate(value) {
     return '';
   }
 
-  return String(value).slice(0, 10);
+  const texte = String(value);
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(texte)) {
+    return texte;
+  }
+
+  const date = new Date(texte);
+
+  if (Number.isNaN(date.getTime())) {
+    return texte.slice(0, 10);
+  }
+
+  const jour = String(date.getDate()).padStart(2, '0');
+  const mois = String(date.getMonth() + 1).padStart(2, '0');
+
+  return `${date.getFullYear()}-${mois}-${jour}`;
 }
 
 function calculateDays(startDate, endDate) {
@@ -333,6 +352,16 @@ const formatConso = (n) =>
     maximumFractionDigits: 2,
   });
 
+const estReleveInitial = (releve) =>
+  String(releve?.type_releve || '').trim().toUpperCase() === 'INITIAL';
+
+// Un index réellement absent ne doit jamais être affiché comme 0.
+const formatIndex = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toLocaleString('fr-FR') : null;
+};
+
 const nomAbonneDe = (releve) =>
   releve.abonne_prenom
     ? `${releve.abonne_prenom} ${releve.abonne_nom || ''}`.trim()
@@ -371,6 +400,11 @@ function RelevesPage() {
     });
 
   const [releves, setReleves] =
+    useState([]);
+
+  /* Anomalies associées aux relevés : complément d'information, la
+     consultation des relevés reste possible si l'API échoue. */
+  const [anomalies, setAnomalies] =
     useState([]);
 
   const [compteurs, setCompteurs] =
@@ -517,6 +551,48 @@ function RelevesPage() {
   };
 
   /* =========================================================
+     CHARGER ANOMALIES
+  ========================================================= */
+
+  const loadAnomalies = async () => {
+    try {
+      const response =
+        await axiosClient.get(
+          '/anomalies',
+          { params: { limite: 1000 } }
+        );
+
+      const liste =
+        response.data?.anomalies || [];
+
+      setAnomalies(
+        Array.isArray(liste) ? liste : []
+      );
+    } catch (err) {
+      if (
+        err.response?.status === 401 ||
+        err.response?.status === 403
+      ) {
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+
+        navigate('/', {
+          replace: true,
+        });
+
+        return;
+      }
+
+      console.warn(
+        'Anomalies indisponibles pour la consultation des relevés :',
+        err.response?.data?.message || err.message
+      );
+
+      setAnomalies([]);
+    }
+  };
+
+  /* =========================================================
      CHARGER COMPTEURS
   ========================================================= */
 
@@ -567,9 +643,11 @@ function RelevesPage() {
     }
 
     loadReleves();
+    loadAnomalies();
     loadCompteurs();
     return ecouterChangementAbonnes(() => {
       loadReleves();
+      loadAnomalies();
       loadCompteurs();
     });
   }, [currentUser]);
@@ -3037,6 +3115,7 @@ function RelevesPage() {
                 type="button"
                 onClick={() => {
                   loadReleves();
+                  loadAnomalies();
                   loadCompteurs();
                 }}
                 className="rounded-md p-2.5 text-jr-faible transition-colors hover:bg-[var(--jr-eau-pale)] hover:text-jr-lien motion-reduce:transition-none"
@@ -3064,245 +3143,13 @@ function RelevesPage() {
               />
             )}
 
-            {/* Écrans moyens et grands : tableau à 6 colonnes */}
+            {/* Organisation Mois → Abonné → Compteur */}
             {!premierChargement && !aucunResultat && (
-              <div className="hidden md:block">
-                <table className="w-full text-left">
-                  <caption className="sr-only">Historique des relevés</caption>
-
-                  <thead>
-                    <tr className="border-b border-jr-bordure">
-                      <th scope="col" className="px-5 py-3 text-xs font-medium text-jr-faible">
-                        Compteur
-                      </th>
-                      <th scope="col" className="px-5 py-3 text-xs font-medium text-jr-faible">
-                        Abonné
-                      </th>
-                      <th scope="col" className="px-5 py-3 text-xs font-medium text-jr-faible">
-                        Période
-                      </th>
-                      <th scope="col" className="px-5 py-3 text-xs font-medium text-jr-faible">
-                        Index
-                      </th>
-                      <th scope="col" className="px-5 py-3 text-xs font-medium text-jr-faible">
-                        Consommation
-                      </th>
-                      <th scope="col" className="px-5 py-3 text-xs font-medium text-jr-faible">
-                        Saisi par
-                        <span className="sr-only"> et actions</span>
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody className="divide-y divide-jr-bordure">
-                    {filteredReleves.map((releve, index) => {
-                      const st = styleType(releve.type_compteur);
-                      const unite = releve.unite || st.unite;
-                      const afficherNomAbonne = estDebutGroupeReleves(
-                        filteredReleves,
-                        index
-                      );
-
-                      return (
-                        <tr
-                          key={releve.id}
-                          className="jr-entree group transition-colors hover:bg-[var(--jr-eau-pale)] focus-within:bg-[var(--jr-eau-pale)] motion-reduce:transition-none"
-                          style={{ animationDelay: `${Math.min(index, 12) * 30}ms` }}
-                        >
-                          {/* COMPTEUR */}
-                          <td className="relative px-5 py-3.5">
-                            <span
-                              aria-hidden="true"
-                              className="absolute inset-y-0 left-0 w-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
-                              style={{ backgroundColor: 'var(--jr-elec)' }}
-                            />
-
-                            <div className="flex items-center gap-3">
-                              <PastilleType type={releve.type_compteur} />
-
-                              <div>
-                                <p className="font-mono text-sm tabular-nums text-jr-titre">
-                                  {releve.numero_compteur}
-                                </p>
-                                <p className="text-xs text-jr-faible">
-                                  {st.libelle},{' '}
-                                  {releve.date_installation
-                                    ? `installé le ${formatDateInstallation(releve.date_installation)}`
-                                    : 'installation non renseignée'}
-                                </p>
-                              </div>
-                            </div>
-                          </td>
-
-                          {/* ABONNÉ */}
-                          <td className="px-5 py-3.5">
-                            <div className="flex items-center gap-3">
-                              {afficherNomAbonne && <Initiales releve={releve} />}
-
-                              <div>
-                                <p className="text-sm font-medium text-jr-texte">
-                                  {afficherNomAbonne ? nomAbonneDe(releve) : ''}
-                                </p>
-                                <p className="font-mono text-xs tabular-nums text-jr-faible">
-                                  {releve.numero_abonne}
-                                </p>
-                              </div>
-                            </div>
-                          </td>
-
-                          {/* PÉRIODE */}
-                          <td className="px-5 py-3.5">
-                            <p className="text-sm tabular-nums text-jr-texte">
-                              {releve.date_ancien_releve
-                                ? `${formatDate(releve.date_ancien_releve)} → ${formatDate(releve.date_releve)}`
-                                : formatDate(releve.date_releve)}
-                            </p>
-
-                            <p className="mt-0.5 flex gap-2 text-xs text-jr-faible">
-                              {!releve.date_ancien_releve && (
-                                <span>Premier relevé</span>
-                              )}
-                              {releve.nombre_jours !== null &&
-                              releve.nombre_jours !== undefined ? (
-                                <span className="tabular-nums">
-                                  {releve.nombre_jours}{' '}
-                                  {Number(releve.nombre_jours) === 1
-                                    ? 'jour'
-                                    : 'jours'}
-                                </span>
-                              ) : (
-                                <span>Durée non disponible</span>
-                              )}
-                            </p>
-                          </td>
-
-                          {/* INDEX */}
-                          <td className="px-5 py-3.5 text-sm tabular-nums">
-                            <span className="text-jr-doux">
-                              {Number(releve.ancien_index).toLocaleString('fr-FR')}
-                            </span>{' '}
-                            <span aria-hidden="true" className="text-jr-faible">
-                              →
-                            </span>
-                            <span className="sr-only"> vers </span>{' '}
-                            <span className="font-medium" style={{ color: st.texte }}>
-                              {Number(releve.nouvel_index).toLocaleString('fr-FR')}
-                            </span>
-                          </td>
-
-                          {/* CONSOMMATION */}
-                          <td className="px-5 py-3.5">
-                            <span
-                              className="text-lg font-semibold tabular-nums"
-                              style={{ color: st.texte }}
-                            >
-                              {formatConso(releve.consommation)}
-                            </span>{' '}
-                            <span className="text-xs text-jr-faible">{unite}</span>
-                          </td>
-
-                          {/* SAISI PAR + ACTIONS */}
-                          <td className="px-5 py-3.5">
-                            <div className="flex items-center justify-between gap-3">
-                              <span
-                                className="max-w-[7rem] truncate text-xs text-jr-faible"
-                                title={releve.saisie_par || undefined}
-                              >
-                                {releve.saisie_par || '—'}
-                              </span>
-
-                              {actionsDe(releve, { auSurvol: true })}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-
-            {/* Mobile : une carte par relevé */}
-            {!premierChargement && !aucunResultat && (
-              <ul className="divide-y divide-jr-bordure md:hidden">
-                {filteredReleves.map((releve, index) => {
-                  const st = styleType(releve.type_compteur);
-                  const unite = releve.unite || st.unite;
-                  const afficherNomAbonne = estDebutGroupeReleves(
-                    filteredReleves,
-                    index
-                  );
-
-                  return (
-                    <li
-                      key={releve.id}
-                      className="jr-entree p-4"
-                      style={{ animationDelay: `${Math.min(index, 8) * 30}ms` }}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <PastilleType type={releve.type_compteur} />
-
-                          <div className="min-w-0">
-                            <p className="font-mono text-sm tabular-nums text-jr-titre">
-                              {releve.numero_compteur}
-                            </p>
-                            <p className="truncate text-xs text-jr-faible">
-                              {afficherNomAbonne ? nomAbonneDe(releve) : ''}
-                            </p>
-                          </div>
-                        </div>
-
-                        <p className="text-right">
-                          <span
-                            className="text-lg font-semibold tabular-nums"
-                            style={{ color: st.texte }}
-                          >
-                            {formatConso(releve.consommation)}
-                          </span>{' '}
-                          <span className="text-xs text-jr-faible">{unite}</span>
-                        </p>
-                      </div>
-
-                      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs">
-                        <div>
-                          <dt className="text-jr-faible">Période</dt>
-                          <dd className="mt-0.5 tabular-nums text-jr-texte">
-                            {releve.date_ancien_releve
-                              ? `${formatDate(releve.date_ancien_releve)} → ${formatDate(releve.date_releve)}`
-                              : `Premier relevé, ${formatDate(releve.date_releve)}`}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="text-jr-faible">Index</dt>
-                          <dd className="mt-0.5 tabular-nums text-jr-texte">
-                            {Number(releve.ancien_index).toLocaleString('fr-FR')} →{' '}
-                            {Number(releve.nouvel_index).toLocaleString('fr-FR')}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="text-jr-faible">Saisi par</dt>
-                          <dd className="mt-0.5 text-jr-texte">
-                            {releve.saisie_par || '—'}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="text-jr-faible">Installation</dt>
-                          <dd className="mt-0.5 text-jr-texte">
-                            {releve.date_installation
-                              ? formatDateInstallation(releve.date_installation)
-                              : 'Non renseignée'}
-                          </dd>
-                        </div>
-                      </dl>
-
-                      <div className="mt-3">
-                        {actionsDe(releve, { avecTexte: true })}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+              <RelevesParMois
+                releves={filteredReleves}
+                anomalies={anomalies}
+                renderActions={(releve) => actionsDe(releve, { auSurvol: true })}
+              />
             )}
           </section>
       </div>

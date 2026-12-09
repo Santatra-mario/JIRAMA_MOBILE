@@ -197,6 +197,9 @@ export type AgentAbonne = {
   statut?: string | null;
   nombre_compteurs?: number | null;
   dernier_releve?: string | null;
+  /** Mois d'entrée réel dans le suivi (AAAA-MM), calculé côté serveur. */
+  mois_entree?: string | null;
+  date_entree_suivi?: string | null;
 };
 
 export type AgentNotification = {

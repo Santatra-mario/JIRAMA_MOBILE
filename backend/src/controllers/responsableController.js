@@ -784,6 +784,7 @@ async function getResponsableAnomalies(req, res) {
         a.date_detection,
         a.type_anomalie,
         a.valeur,
+        a.consommation,
         a.valeur_reference,
         a.variation,
         a.niveau,
@@ -808,6 +809,10 @@ async function getResponsableAnomalies(req, res) {
       data: result.rows.map((row) => ({
         ...row,
         valeur: round2(row.valeur),
+        consommation:
+          row.consommation === null || row.consommation === undefined
+            ? null
+            : round2(row.consommation),
         valeur_reference: round2(row.valeur_reference),
         variation: round2(row.variation),
         unite: unitForType(row.type_compteur),

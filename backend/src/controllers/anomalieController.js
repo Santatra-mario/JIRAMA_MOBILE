@@ -183,8 +183,18 @@ async function ensureAnomaliesTable() {
 =========================================================
 DÉTECTION DES ANOMALIES
 
-On compare chaque relevé avec la moyenne des
-3 relevés précédents du même compteur.
+Deux sources indépendantes :
+
+1. Comparaison statistique : le relevé est comparé à la
+   moyenne de ses 3 relevés précédents valides, du même
+   compteur, sur une durée comparable.
+
+2. Consommation nulle : nouvel index égal à l'ancien index.
+   Ce cas ne dépend pas de 3 relevés : la comparaison utilise
+   les relevés précédents réellement disponibles (1 à 3).
+   Un index identique est un signal à vérifier, pas une fraude.
+
+La consommation actuelle n'entre jamais dans sa propre référence.
 =========================================================
 */
 
@@ -243,6 +253,11 @@ async function detectAnomalies() {
       h.consommation,
       h.consommation_reference,
       h.nombre_references,
+      CASE
+        WHEN h.consommation = 0
+          THEN 'CONSOMMATION_NULLE'
+        ELSE 'HISTORIQUE_COMPLET'
+      END AS origine_detection,
       c.numero_compteur,
       c.type AS type_compteur,
       c.statut AS statut_compteur,
@@ -255,7 +270,6 @@ async function detectAnomalies() {
     INNER JOIN compteurs c ON c.id = h.compteur_id
     INNER JOIN abonnes a ON a.id = c.abonne_id
     WHERE LOWER(TRIM(a.statut)) <> 'supprime'
-      AND h.nombre_references >= $1
       AND h.duree_jours > 0
       AND h.consommation IS NOT NULL
       AND h.consommation >= 0
@@ -264,12 +278,22 @@ async function detectAnomalies() {
       AND h.nouvel_index >= h.ancien_index
       AND ABS((h.nouvel_index - h.ancien_index) - h.consommation) <= 0.02
       AND h.consommation_reference > 0
-      AND ABS(
-        ((h.consommation - h.consommation_reference) / NULLIF(h.consommation_reference, 0)) * 100
-      ) >= $2
+      AND (
+        /* Historique complet : comparaison statistique */
+        (
+          h.nombre_references >= 1
+          AND ABS(
+            ((h.consommation - h.consommation_reference) / NULLIF(h.consommation_reference, 0)) * 100
+          ) >= $1
+        )
+        /* Consommation nulle : détection immédiate, historique disponible */
+        OR (
+          h.consommation = 0
+          AND h.nombre_references >= 1
+        )
+      )
     ORDER BY h.date_releve DESC, h.releve_id DESC
   `, [
-    NOMBRE_RELEVES_REFERENCE,
     SEUIL_ANOMALIE,
   ]);
 
@@ -318,6 +342,12 @@ async function detectAnomalies() {
     return {
       releve_id:
         row.releve_id,
+
+      nombre_references:
+        number(row.nombre_references),
+
+      origine_detection:
+        row.origine_detection,
 
       compteur_id:
         row.compteur_id,
@@ -526,7 +556,9 @@ async function synchronizeAnomalies() {
     }
 
     // Si un relevé modifié n'est plus détecté comme anomalie, clôturer uniquement
-    // les anomalies encore actives. Les décisions manuelles déjà prises sont préservées.
+    // les anomalies encore actives ET générées automatiquement. Une anomalie
+    // signalée sur le terrain porte une description, une décision ou un motif :
+    // elle ne doit jamais être clôturée par un simple recalcul de la consommation.
     const relevesToujoursAnormaux = anomalies.map((item) => Number(item.releve_id));
     await client.query(
       `
@@ -539,6 +571,11 @@ async function synchronizeAnomalies() {
           )
         WHERE UPPER(TRIM(COALESCE(statut, ''))) IN ('NOUVELLE', 'EN_COURS')
           AND NOT (releve_id = ANY($1::integer[]))
+          AND (
+            commentaire IS NULL
+            OR BTRIM(commentaire) = ''
+            OR commentaire LIKE 'Anomalie non confirmée après recalcul%'
+          )
       `,
       [relevesToujoursAnormaux]
     );
@@ -831,6 +868,13 @@ async function getAnomalies(req, res) {
 
           an.seuil,
 
+          CASE
+            WHEN an.valeur_detectee = 0
+              AND an.type_anomalie = 'SOUS_CONSOMMATION'
+              THEN 'CONSOMMATION_NULLE'
+            ELSE 'HISTORIQUE_COMPLET'
+          END AS origine_detection,
+
           an.date_detection,
 
           an.statut,
@@ -843,7 +887,15 @@ async function getAnomalies(req, res) {
 
           r.nouvel_index,
 
-          r.consommation,
+          CASE
+            WHEN r.consommation IS NOT NULL
+              THEN r.consommation
+            WHEN r.ancien_index IS NOT NULL
+              AND r.nouvel_index IS NOT NULL
+              AND r.nouvel_index >= r.ancien_index
+              THEN r.nouvel_index - r.ancien_index
+            ELSE NULL
+          END AS consommation,
 
           c.numero_compteur,
 
@@ -983,9 +1035,12 @@ async function getAnomalies(req, res) {
           number(row.variation),
 
         consommation:
-          number(
-            row.consommation
-          ),
+          row.consommation === null ||
+          row.consommation === undefined
+            ? null
+            : number(
+                row.consommation
+              ),
 
         unite:
           row.unite ||
@@ -1683,6 +1738,13 @@ async function getAnomalieById(req, res) {
 
           an.seuil,
 
+          CASE
+            WHEN an.valeur_detectee = 0
+              AND an.type_anomalie = 'SOUS_CONSOMMATION'
+              THEN 'CONSOMMATION_NULLE'
+            ELSE 'HISTORIQUE_COMPLET'
+          END AS origine_detection,
+
           an.date_detection,
 
           an.statut,
@@ -1695,7 +1757,15 @@ async function getAnomalieById(req, res) {
 
           r.nouvel_index,
 
-          r.consommation,
+          CASE
+            WHEN r.consommation IS NOT NULL
+              THEN r.consommation
+            WHEN r.ancien_index IS NOT NULL
+              AND r.nouvel_index IS NOT NULL
+              AND r.nouvel_index >= r.ancien_index
+              THEN r.nouvel_index - r.ancien_index
+            ELSE NULL
+          END AS consommation,
 
           c.numero_compteur,
 
@@ -1834,9 +1904,12 @@ async function getAnomalieById(req, res) {
           number(row.variation),
 
         consommation:
-          number(
-            row.consommation
-          ),
+          row.consommation === null ||
+          row.consommation === undefined
+            ? null
+            : number(
+                row.consommation
+              ),
 
         unite:
           uniteFromType(

@@ -14,8 +14,8 @@ export const API_BASE_URL = configuredUrl
 export const API_TIMEOUT_MS = 15000;
 
 /**
- * Jours fÃ©riÃ©s configurÃ©s pour le calendrier local.
- * Aucun jour n'est prÃ©sumÃ© fÃ©riÃ© : ajouter uniquement les dates validÃ©es.
+ * Jours fériés configurés pour le calendrier local.
+ * Aucun jour n'est présumé férié : ajouter uniquement les dates validées.
  * Format des dates : YYYY-MM-DD.
  */
 export const JIRAMA_HOLIDAYS: Set<string> = new Set<string>();

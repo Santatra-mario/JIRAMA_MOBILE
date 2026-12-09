@@ -27,6 +27,8 @@ const ANOMALIES_SQL = `(
     r.created_by AS created_by,
     x.type_anomalie,
     x.valeur_detectee AS valeur,
+    r.consommation AS consommation,
+    ab.numero_abonne,
     x.valeur_reference,
     x.seuil,
     x.statut,
@@ -1100,7 +1102,26 @@ async function getAgentAbonnes(
             AS nombre_compteurs,
 
           MAX(l.date_releve)
-            AS dernier_releve
+            AS dernier_releve,
+
+          /* Mois d'entrée réel dans le suivi : première mission exécutée,
+             sinon premier relevé. Les missions planifiées sont ignorées. */
+          (
+            SELECT MIN(COALESCE(mc.date_visite_reelle, mc.date_prevue))
+            FROM missions_controle mc
+            WHERE mc.abonne_id = a.id
+              AND mc.statut = 'TERMINEE'
+          )::date AS date_entree_suivi,
+
+          to_char(
+            (
+              SELECT MIN(COALESCE(mc.date_visite_reelle, mc.date_prevue))
+              FROM missions_controle mc
+              WHERE mc.abonne_id = a.id
+                AND mc.statut = 'TERMINEE'
+            ),
+            'YYYY-MM'
+          ) AS mois_entree
 
         FROM abonnes a
 
@@ -1643,6 +1664,8 @@ async function getAgentAnomalies(
             r.ancien_index,
 
             r.nouvel_index,
+
+            r.consommation AS consommation,
 
             c.numero_compteur,
 
